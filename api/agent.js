@@ -189,8 +189,11 @@ async function callModel(messages, opts) {
   // prompt + max_tokens must stay under it. When it refuses, ask again smaller instead of
   // giving up. The final write-up runs without tools, which is what makes it affordable.
   const plan = o.tools === false
-    ? [{ mt: 1600, tools: [], model: o.model }, { mt: 1100, tools: [], model: o.model },
-       { mt: 800, tools: [], model: 'google/gemini-2.5-flash-lite' }]
+    ? (o.mt
+        ? [{ mt: o.mt, tools: [], model: o.model }, { mt: Math.max(400, Math.round(o.mt * 0.7)), tools: [], model: o.model },
+           { mt: Math.max(320, Math.round(o.mt * 0.45)), tools: [], model: 'google/gemini-2.5-flash-lite' }]
+        : [{ mt: 1600, tools: [], model: o.model }, { mt: 1100, tools: [], model: o.model },
+           { mt: 800, tools: [], model: 'google/gemini-2.5-flash-lite' }])
     : [
         { mt: 900, tools: TOOLS, model: o.model },
         { mt: 650, tools: TOOLS, model: o.model },
@@ -258,16 +261,18 @@ function parseWrittenFile(text) {
   return { path: name.replace(/^\/+/, ''), content: body };
 }
 
-async function writeFileDirect(askText, onStep) {
+async function writeFileDirect(askText, onStep, mt) {
   if (onStep) onStep({ label: 'writing the file' });
   const wrap = await callModel([
     { role: 'system', content: 'You write one complete, working file. Reply with the first line exactly ' +
       '"FILENAME: name.ext", then the entire file inside a single fenced code block. No commentary, ' +
       'no placeholders, no partial files. One self-contained file that works when opened.' },
     { role: 'user', content: String(askText || '').slice(0, 1200) },
-  ], { tools: false, model: 'google/gemini-2.5-flash-lite' });
-  const said = wrap && wrap.message ? String(wrap.message.content || '') : '';
-  return parseWrittenFile(said);
+  ], { tools: false, model: 'google/gemini-2.5-flash-lite', mt: mt || 1600 });
+  if (!wrap || wrap.error) return { error: (wrap && wrap.error) || 'no reply' };
+  const said = String((wrap.message && wrap.message.content) || '');
+  const file = parseWrittenFile(said);
+  return file ? { file } : { error: 'unparseable: ' + said.slice(0, 120) };
 }
 
 async function runAgent(askText, history, live, onStep) {
@@ -380,14 +385,22 @@ async function runAgent(askText, history, live, onStep) {
   }
   // No file and nothing useful said: write it with one plain completion, then hand it to the phone.
   if (!files.size && BUILDY.test(String(askText || ''))) {
-    try {
-      const one = await writeFileDirect(askText, onStep);
-      if (one) {
-        files.set(one.path, one.content);
-        steps.push({ label: 'wrote ' + one.path });
-        answer = 'Wrote ' + one.path + ' — it is on this page now. Tap run on the file card.';
-      }
-    } catch (e) {}
+    let why = '';
+    for (const mt of [1600, 1000, 700]) {
+      try {
+        const got = await writeFileDirect(askText, onStep, mt);
+        if (got.file) {
+          files.set(got.file.path, got.file.content);
+          steps.push({ label: 'wrote ' + got.file.path });
+          answer = 'Wrote ' + got.file.path + ' — it is on this page now. Tap run on the file card.';
+          why = '';
+          break;
+        }
+        why = got.error || '';
+      } catch (e) { why = String(e.message || e).slice(0, 120); }
+      if (why) steps.push({ label: 'writer: ' + String(why).slice(0, 90) });
+    }
+    if (why && !files.size) answer = answer || ('I could not write that file. ' + why.slice(0, 120));
   }
 
   if (leaked(answer)) {
