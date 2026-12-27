@@ -22,12 +22,34 @@ where every megabyte counts.
   calendar)        calendar)     online again)                app/URL)
 ```
 
+## Run it on a computer (localhost)
+
+No Termux, no Android, no install — one file, standard library only:
+
+```bash
+python3 web/webui.py        # → http://localhost:8000
+```
+
+It reuses the same intent engine and the same deterministic time parser as the
+phone app, so `remind me to check the pot in 20 minutes` behaves identically.
+Reminders, notes, email queueing and links work with **no model at all**; only
+questions need one:
+
+```bash
+llama-server -m ~/models/model.gguf -c 4096 --port 8080   # in another window
+```
+
+The header chip turns green when the model is detected. Full details, including
+pointing a laptop at your phone's model over Wi-Fi, in
+[web/README.md](web/README.md).
+
 ## What's in the repo
 
 | Folder | What it is | Start here |
 |---|---|---|
 | `offline-assistant/` | The assistant itself: commands, voice in, voice out, app launching | [README](offline-assistant/README.md) |
 | `offline-autoreply/` | Answers your WhatsApp/Telegram messages while you're away | [README](offline-autoreply/README.md) |
+| `web/` | Same brain, in a browser tab — runs on any computer | [README](web/README.md) |
 | `offline-runtime/` | One command that boots everything and keeps it alive | [README](offline-runtime/README.md) · [ONLINE.md](offline-runtime/ONLINE.md) |
 
 ## Install order

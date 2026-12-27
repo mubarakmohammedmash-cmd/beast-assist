@@ -12,6 +12,11 @@ offline-autoreply/replies.log
 offline-assistant/apps_index.json
 offline-autoreply/llama.log
 
+# ── web UI runtime state ────────────────────────────────────────────────────
+web/state.json
+web/notes.md
+web/outbox/
+
 # ── personal, not for a public repo ─────────────────────────────────────────
 offline-assistant/contacts.json
 offline-assistant/apps.json
