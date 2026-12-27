@@ -37,6 +37,11 @@
   .bubble code{background:#0e141b;border:1px solid var(--line);border-radius:5px;padding:1px 5px;font-size:13px}
   .bubble pre{background:#0e141b;border:1px solid var(--line);border-radius:9px;padding:10px;overflow-x:auto;white-space:pre}
   .bubble img{max-width:100%;border-radius:10px;display:block;margin-top:6px}
+  .bubble{-webkit-user-select:text;user-select:text;-webkit-touch-callout:default}
+  .msgops{display:flex;gap:6px;margin-top:8px}
+  .msgops button{background:transparent;border:1px solid var(--line);color:var(--dim);border-radius:8px;
+                 font:inherit;font-size:11px;padding:4px 9px;cursor:pointer;-webkit-tap-highlight-color:transparent}
+  .msgops button:active{background:#16202b;color:var(--txt)}
   .tag{font-size:11px;color:var(--dim);margin-top:6px}
   .acts{margin-top:8px;display:flex;flex-wrap:wrap;gap:8px}
   .acts a{display:inline-block;font-size:13px;color:var(--acc);border:1px solid var(--line);border-radius:999px;padding:6px 11px;text-decoration:none}
@@ -440,9 +445,51 @@ function render() {
     if (m.url) acts += '<a href="' + esc(m.url) + '"' + (/^(tel:|sms:|mailto:)/i.test(m.url) ? '' : ' target="_blank" rel="noopener"') + '>' +
                        esc(m.urlLabel || m.url) + '</a>';
     const tag = m.local ? '<div class="tag">on this phone · no network used</div>' : (m.model ? '<div class="tag">' + esc(prettyModel(m.model)) + '</div>' : '');
+    const ops = m.pending ? '' :
+      '<div class="msgops">' +
+        '<button data-copy="' + i + '" title="Copy this text">\u29c9 copy</button>' +
+        (me ? '<button data-edit="' + i + '" title="Edit and send again">\u270e edit</button>' : '') +
+      '</div>';
     return '<div class="msg ' + (me ? 'me' : 'ai') + '"><div class="bubble">' + body + img +
-           (acts ? '<div class="acts">' + acts + '</div>' : '') + tag + '</div></div>';
+           (acts ? '<div class="acts">' + acts + '</div>' : '') + tag + ops + '</div></div>';
   }).join('');
+  box.querySelectorAll('[data-copy]').forEach(b => {
+    b.onclick = async ev => {
+      ev.preventDefault();
+      const m = chat[+b.dataset.copy];
+      if (!m) return;
+      const text = String(m.content || '');
+      const done = () => { b.textContent = '\u2713 copied'; setTimeout(() => { b.textContent = '\u29c9 copy'; }, 1400); };
+      try {
+        if (navigator.clipboard && window.isSecureContext) { await navigator.clipboard.writeText(text); done(); return; }
+      } catch (e) {}
+      try {                                   // older WebViews
+        const ta = document.createElement('textarea');
+        ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+        document.body.appendChild(ta); ta.select();
+        document.execCommand('copy'); document.body.removeChild(ta); done();
+      } catch (e) { addRowHint('Long-press the text and copy it by hand \u2014 this browser blocked the copy button.'); }
+    };
+  });
+  box.querySelectorAll('[data-edit]').forEach(b => {
+    b.onclick = ev => {
+      ev.preventDefault();
+      const i = +b.dataset.edit;
+      const m = chat[i];
+      if (!m || m.role !== 'user') return;
+      const later = chat.length - i - 1;
+      chat = chat.slice(0, i);                 // what you typed, and what came after, is rewritten
+      saveChat(); render();
+      const box = $('#box');
+      box.value = m.content || '';
+      box.style.height = 'auto';
+      box.style.height = Math.min(box.scrollHeight, 140) + 'px';
+      box.focus();
+      addRowHint(later > 0
+        ? 'Editing. ' + later + (later === 1 ? ' reply was' : ' replies were') + ' cleared \u2014 change the words and send again.'
+        : 'Editing \u2014 change the words and send.');
+    };
+  });
   box.querySelectorAll('[data-act]').forEach(a => {
     a.onclick = ev => {
       const [idx, label] = [a.dataset.act.split(':')[0], a.dataset.act.slice(a.dataset.act.indexOf(':') + 1)];

@@ -1,0 +1,12 @@
+{
+  "name": "beast-assist",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Beast AI - the assistant that runs on your phone. Static app in live/, serverless functions in api/, optional local server in server.js.",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node server.js",
+    "build": "python3 live/build.py"
+  },
+  "engines": { "node": ">=18" }
+}
