@@ -407,26 +407,67 @@ $('#speak').checked = localStorage.getItem('beast.voice') !== '0' && !!window.sp
 updateVChip();
 $('#speak').onchange = () => { updateVChip(); if (voiceOn()) testVoice(); };
 
+let speakTimer = null, speakSeq = 0, warnedSilent = false;
+function afterSpeech() {
+  speakingNow = false;
+  clearTimeout(speakTimer);
+  if (listening) setTimeout(() => { if (listening && !speakingNow) { try { recog.start(); } catch (e) {} } }, 900);
+}
+function noteSilentTTS() {          // never fail quietly: say when the device stayed dumb
+  if (warnedSilent) return;
+  warnedSilent = true;
+  $('#vstate').textContent = 'voice blocked';
+  addRow({ ok: false, message: 'Your device did not speak that one. Tap \u25B6 test voice in the Voice card — ' +
+                               'if that is silent too, Chrome is blocking speech until you tap the page, or ' +
+                               'Android has no speech engine installed (Settings \u2192 Accessibility \u2192 Text-to-speech).' });
+}
+function primeSpeech() {            // Chrome only trusts speech that starts from a real tap
+  if (!window.speechSynthesis) return;
+  try { const u = new SpeechSynthesisUtterance(' '); u.volume = 0; speechSynthesis.speak(u); } catch (e) {}
+}
 function speak(text, force) {
   if (!window.speechSynthesis || (!voiceOn() && !force)) return;
-  try {
-    speechSynthesis.cancel();
-    const u = new SpeechSynthesisUtterance(text);
-    const want = $('#voice').value;
-    if (want) { const v = speechSynthesis.getVoices().find(v => v.name === want); if (v) u.voice = v; }
-    u.rate = preset.rate; u.pitch = preset.pitch;
-    lastSpoken = text;
-    speakingNow = true;
-    if (listening && recog) { try { recog.stop(); } catch (e) {} }
-    const resume = () => {
-      speakingNow = false;
-      if (listening) { try { recog.start(); } catch (e) {} }
-    };
-    u.onend = resume; u.onerror = resume;
-    speechSynthesis.speak(u);
-  } catch (e) {}
+  lastSpoken = text; speakingNow = true; clearTimeout(speakTimer);
+  const id = ++speakSeq;
+  // The mic and the speaker share one audio path on Android, so stop listening first.
+  if (listening && recog) { try { recog.stop(); } catch (e) {} }
+  const fire = () => {
+    if (id !== speakSeq) return;                       // a newer reply took over
+    try {
+      const u = new SpeechSynthesisUtterance(text);
+      const want = $('#voice').value;
+      if (want) { const v = speechSynthesis.getVoices().find(v => v.name === want); if (v) u.voice = v; }
+      if (navigator.language) u.lang = navigator.language;
+      u.rate = preset.rate; u.pitch = preset.pitch;
+      let settled = false;
+      const done = () => { if (settled) return; settled = true; if (id === speakSeq) afterSpeech(); else clearTimeout(speakTimer); };
+      u.onend = done; u.onerror = done;
+      try { speechSynthesis.resume(); } catch (e) {}
+      speechSynthesis.speak(u);
+      // Chrome Android sometimes swallows the utterance and never fires onend, which used
+      // to leave the mic locked out for good. Retry once, then admit it did not speak.
+      speakTimer = setTimeout(() => {
+        if (settled) return;
+        if (speechSynthesis.speaking || speechSynthesis.pending) { speakTimer = setTimeout(done, 4000); return; }
+        try { speechSynthesis.speak(u); } catch (e) {}
+        speakTimer = setTimeout(() => {
+          if (speechSynthesis.speaking) { speakTimer = setTimeout(done, 4000); return; }
+          noteSilentTTS(); done();
+        }, 1600);
+      }, 1100);
+    } catch (e) { afterSpeech(); }
+  };
+  if (speechSynthesis.speaking || speechSynthesis.pending) {
+    try { speechSynthesis.cancel(); } catch (e) {}     // cancel() + speak() in one tick is dropped
+    setTimeout(fire, 130);
+  } else {
+    setTimeout(fire, listening ? 160 : 0);
+  }
 }
-function testVoice() { speak('Beast Assist is listening. Reminders, notes and questions, all offline.', true); }
+function testVoice() {
+  primeSpeech();
+  speak('Beast Assist is listening. Reminders, notes and questions, all offline.', true);
+}
 $('#vtest').onclick = testVoice;
 
 /* ── taught apps ─────────────────────────────────────────────────────────── */
@@ -739,6 +780,7 @@ function stopListening(msg) {
 }
 function startListening() {
   if (!SR) { addRow({ ok: false, message: 'This browser has no speech recognition. Type instead.' }); return; }
+  primeSpeech();                      // a mic tap is our one guaranteed gesture; use it to unlock TTS
   listening = true; recErrors = 0; micPaint();
   recog = new SR();
   recog.lang = navigator.language || 'en-US';
