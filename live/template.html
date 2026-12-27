@@ -1114,7 +1114,7 @@ function runLocal(text) {
      python -m http.server or npm/node server.js — or asks how to run/serve/test/preview a page —
      is answered here, so the model never gets a chance to send the user to a terminal. */
   const namesTool = /localhost|127001|local(host|server|hosting|site|build)|httpserver|python(m|httpserver|3m)|npm(start|run|init|dev)|nodeserverjs|nodeserver/.test(sq) ||
-                    /terminal|commandline|commandprompt|powershell|cmdexe|shellscript|serve\d{2,5}|port\d{2,5}|(what|which|open|use|need|is|the)port|portnumber|(^|\D)(3000|5000|8000|8080|8888)(\D|$)/.test(sq);
+                    /terminal|commandline|commandprompt|powershell|cmdexe|shellscript|serve\d{2,5}|port\d{2,5}|(what|which|open|use|need)port|portnumber|port8000|port3000/.test(sq);
   const webCtx = /page|site|website|html|build|localhost|server|project|code/.test(sq);
   const runVerb = /run|serve|host|preview|test|see|view|open|show|start|launch|deploy|publish/.test(sq);
   const howTo = /^(how|where|can|what|which|do)/.test(sq) || /howdoi|wheredoi|whatdo|howcan|howto|isthereaway/.test(sq);
@@ -1324,6 +1324,14 @@ async function ask(messages, onDelta) {
   return { model, full };
 }
 
+const looksLikeToolSyntax = t => /tool_code|default_api\.|<\|?tool_call/i.test(String(t || ''));
+const scrubToolSyntax = t => String(t || '')
+  .split('\n')
+  .filter(l => !/tool_code|default_api\.|<\|?tool_call|^\s*print\(/i.test(l))
+  .join('\n')
+  .replace(/```[a-z]*\s*```/gi, '')
+  .trim();
+
 /* ── send ───────────────────────────────────────────────────────────────── */
 let busy = false;
 /* ── learns durable facts from ordinary chat, without being asked ──────── */
@@ -1397,7 +1405,24 @@ async function send() {
       model = out.model; full = out.full;
     }
     chat[idx].pending = false;
-    chat[idx].content = (chat[idx].content || full || '').trim() || 'I got nothing back from the model.';
+    let said = (chat[idx].content || full || '').trim();
+    /* Some models print their tool call as text ("tool_code / print(default_api.run_js(…))")
+       instead of calling the tool. That is not an answer: clean it, and if nothing usable is
+       left, ask again plainly without tools. The phone never sees the code. */
+    if (looksLikeToolSyntax(said)) {
+      chat[idx].steps = (chat[idx].steps || []).concat('saying that in words').slice(-8);
+      bump(idx);
+      const kept = scrubToolSyntax(said);
+      said = kept.length > 12 ? kept : '';
+      if (!said) {
+        try {
+          const again = await ask(withMemory, part => { chat[idx].content = part; bump(idx); });
+          said = scrubToolSyntax((again.full || chat[idx].content || '').trim());
+        } catch (e) { said = ''; }
+      }
+      if (!said) said = 'My tools printed code instead of an answer — that one is on me. Ask me again in one line and I will answer in words.';
+    }
+    chat[idx].content = said || 'I got nothing back from the model.';
     chat[idx].model = model;
     if (files.length) {
       chat[idx].files = files;

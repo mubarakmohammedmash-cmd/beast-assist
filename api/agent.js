@@ -50,6 +50,43 @@ function fmt(v) {
   if (typeof v === 'string') return v;
   try { return JSON.stringify(v); } catch { return String(v); }
 }
+/* Some models (Gemini through the OpenRouter shim is the usual one) print the tool call as
+   text instead of returning tool_calls:
+       tool_code
+       print(default_api.run_js(code="return 6*7"))
+   That text must never reach the phone as the answer. Either recover the call and actually
+   run it, or throw the text away and ask again in plain words. */
+const LEAK = /tool_code|default_api\.|<\|?tool_call|\brecipient=|^\s*print\(\s*default_api/im;
+function leaked(text) { return LEAK.test(String(text || '')); }
+
+const unesc = t => String(t).replace(/\\(u[0-9a-fA-F]{4}|.)/g, (m, c) =>
+  c[0] === 'u' ? String.fromCharCode(parseInt(c.slice(1), 16))
+    : ({ n: '\n', t: '\t', r: '\r', b: '\b', f: '\f', '"': '"', "'": "'", '\\': '\\' }[c] || c));
+
+function parseLeakedCall(text) {
+  const s = String(text || '');
+  const head = s.match(/default_api\.([A-Za-z_][A-Za-z0-9_]*)\s*\(/);
+  if (!head) return null;
+  let i = head.index + head[0].length, depth = 1, quote = '', out = '';
+  for (; i < s.length && depth > 0; i++) {
+    const ch = s[i];
+    if (quote) { out += ch; if (ch === '\\') { out += s[++i] || ''; } else if (ch === quote) quote = ''; continue; }
+    if (ch === '"' || ch === "'") { quote = ch; out += ch; continue; }
+    if (ch === '(' || ch === '[' || ch === '{') depth++;
+    else if (ch === ')' || ch === ']' || ch === '}') { depth--; if (!depth) break; }
+    out += ch;
+  }
+  const args = {};
+  const re = /([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|(-?\d+(?:\.\d+)?)|(true|false|null))/g;
+  let a;
+  while ((a = re.exec(out))) {
+    if (a[4] != null) args[a[1]] = Number(a[4]);
+    else if (a[5] != null) args[a[1]] = a[5] === 'true' ? true : a[5] === 'false' ? false : null;
+    else args[a[1]] = unesc(a[2] != null ? a[2] : a[3]);
+  }
+  return Object.keys(args).length || out.trim() === '' ? { name: head[1], args } : null;
+}
+
 function stripHtml(html) {
   return String(html)
     .replace(/<script[\s\S]*?<\/script>/gi, ' ')
@@ -238,7 +275,22 @@ async function runAgent(askText, history, live, onStep) {
     }
     usedModel = res.model || usedModel;
     const m = res.message;
-    const calls = m.tool_calls || [];
+    let calls = m.tool_calls || [];
+    if (!calls.length && leaked(m.content)) {
+      const salvaged = parseLeakedCall(m.content);
+      if (salvaged) {
+        calls = [{ id: 'printed_' + stepNo + '_' + Date.now(), type: 'function',
+                   function: { name: salvaged.name, arguments: JSON.stringify(salvaged.args) } }];
+        steps.push({ label: 'reading a printed tool call' });
+        if (onStep) onStep({ label: 'recovering' });
+      } else {
+        steps.push({ label: 'the model printed tool syntax' });
+        messages.push({ role: 'system', content:
+          'Do not write tool_code, default_api or print(default_api...). Either call a tool with a ' +
+          'real tool call, or answer in plain words for a person reading on a phone.' });
+        continue;
+      }
+    }
     if (!calls.length) {
       answer = String(m.content || '').trim();
       if (answer) break;
@@ -269,6 +321,7 @@ async function runAgent(askText, history, live, onStep) {
   }
 
   // The final answer is written without tools, so it gets a real token budget.
+  if (answer && leaked(answer)) answer = '';
   if (!answer) {
     const done = messages.filter(m => m.role === 'tool').map(m => String(m.content).slice(0, 900)).join('\n---\n');
     if (done) {
@@ -278,7 +331,10 @@ async function runAgent(askText, history, live, onStep) {
         { role: 'system', content: 'Tool results so far (use only these facts):\n' + done.slice(0, 4000) },
         { role: 'user', content: 'Now answer my request in plain words. If you wrote files, name them and say how to open them.' },
       ], { tools: false });
-      if (wrap.message) answer = String(wrap.message.content || '').trim();
+      if (wrap.message) {
+        const said = String(wrap.message.content || '').trim();
+        answer = leaked(said) ? '' : said;
+      }
       if (wrap.model) usedModel = wrap.model;
     }
   }
@@ -286,6 +342,15 @@ async function runAgent(askText, history, live, onStep) {
     answer = files.size
       ? 'Done — ' + [...files.keys()].join(', ') + '. Tap a file below to save or open it.'
       : 'I could not finish that one. ' + (steps.length ? 'I tried: ' + steps.map(s => s.label).join(', ') + '.' : '');
+  }
+  if (leaked(answer)) {
+    const kept = answer.split('\n').filter(l => !LEAK.test(l)).join('\n').trim();
+    answer = kept.length > 12 ? kept : '';
+  }
+  if (!answer) {
+    answer = files.size
+      ? 'Done — ' + [...files.keys()].join(', ') + '. Tap a file below to save or open it.'
+      : 'I fumbled that one — my tools printed code instead of answering. Ask me again in one line.';
   }
   return { answer, files: [...files.entries()].map(([path, content]) => ({ path, content })), steps, model: usedModel };
 }
