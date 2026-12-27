@@ -206,7 +206,7 @@ let speakTimer = null, speakSeq = 0, warnedSilent = false;
 function afterSpeech() {
   speakingNow = false;
   clearTimeout(speakTimer);
-  if (listening) setTimeout(() => { if (listening && !speakingNow) { try { recog.start(); } catch (e) {} } }, 900);
+  if (listening) scheduleRestart(900);
 }
 function noteSilentTTS() {          // never fail quietly: say when the device stayed dumb
   if (warnedSilent) return;
@@ -225,7 +225,7 @@ function speak(text, force) {
   lastSpoken = text; speakingNow = true; clearTimeout(speakTimer);
   const id = ++speakSeq;
   // The mic and the speaker share one audio path on Android, so stop listening first.
-  if (listening && recog) { try { recog.stop(); } catch (e) {} }
+  if (listening && recog) { try { recog.abort(); } catch (e) {} }
   const fire = () => {
     if (id !== speakSeq) return;                       // a newer reply took over
     try {
@@ -507,7 +507,7 @@ function addRow(r) {
   if (r.ok && !r._user) speak(r.message);        // never read the user's words back
 }
 
-async function run() {
+async function run(fromMic) {
   const el = $('#cmd'), text = el.value.trim();
   if (!text) return;
   el.value = ''; $('#go').disabled = true;
@@ -527,10 +527,11 @@ async function run() {
     }
   }
   addRow(res);
-  $('#go').disabled = false; el.focus();
+  $('#go').disabled = false;
+  if (!fromMic) el.focus();        // typed: keep the keyboard; spoken: keep it closed
 }
 
-$('#go').onclick = run;
+$('#go').onclick = () => run();
 $('#cmd').addEventListener('keydown', e => { if (e.key === 'Enter') run(); });
 $('#clear').onclick = () => { S.reminders = S.reminders.filter(r => !r.done); save(); renderReminders(); };
 document.querySelectorAll('.hint code').forEach(c => {
@@ -545,74 +546,100 @@ const norm = s => String(s || '').toLowerCase().replace(/[^a-z0-9 ]/g, ' ').repl
 function isEcho(txt) {
   const t = norm(txt);
   if (!t) return true;
-  const now = Date.now();
-  if (t === lastHeard && now - lastHeardAt < 2500) return true;   // double-tap of the same words
   const spoken = norm(lastSpoken);
-  if (spoken) {
-    const words = t.split(' ').filter(w => w.length > 3);
-    if (words.length) {
-      const hit = words.filter(w => spoken.includes(w)).length;
-      if (hit / words.length >= 0.7) return true;                 // it is echoing the reply
-    }
-  }
-  return false;
+  if (!spoken) return false;
+  const words = t.split(' ').filter(w => w.length > 3);
+  if (words.length < 3) return false;      // "open youtube" is too short to call an echo
+  const hit = words.filter(w => spoken.includes(w)).length;
+  return hit / words.length >= 0.7;        // it is repeating the reply we just made
 }
 
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 let listening = false, recog = null, recErrors = 0, speakingNow = false, resumeTimer = null;
+let heardCount = 0, micProblem = '', micLang = 'en-US';
 
-function micPaint() {
+function micPaint(problem) {
   const b = $('#mic');
+  if (problem !== undefined) micProblem = problem;
   b.classList.toggle('rec', listening);
-  b.textContent = listening ? '⏹' : '🎤';
+  b.textContent = listening ? '\u23F9' : '\u{1F3A4}';
   b.title = listening ? 'Stop listening' : 'Start listening — stays on for every command';
-  $('#micnote').textContent = listening ? 'Listening… just talk. Tap ⏹ when you are done.' : '';
+  const bits = [];
+  if (listening) bits.push('Listening\u2026 just talk. Tap \u23F9 when you are done.');
+  if (listening && heardCount) bits.push(heardCount + ' command' + (heardCount === 1 ? '' : 's') + ' heard.');
+  if (listening && micProblem) bits.push(micProblem);
+  $('#micnote').textContent = bits.join(' ');
 }
-function stopListening(msg) {
-  listening = false; micPaint();
-  if (recog) { try { recog.stop(); } catch (e) {} }
-  if (msg) addRow({ ok: false, message: msg });
-}
-function startListening() {
-  if (!SR) { addRow({ ok: false, message: 'This browser has no speech recognition. Type instead.' }); return; }
-  primeSpeech();                      // a mic tap is our one guaranteed gesture; use it to unlock TTS
-  listening = true; recErrors = 0; micPaint();
-  recog = new SR();
-  recog.lang = navigator.language || 'en-US';
-  recog.continuous = true;
-  recog.interimResults = false;
-  recog.maxAlternatives = 1;
-  recog.onresult = e => {
+
+function buildRecog() {
+  const r = new SR();
+  r.lang = micLang;
+  r.continuous = true;
+  r.interimResults = false;
+  r.maxAlternatives = 1;
+  r.onstart = () => { micProblem = ''; if (listening) micPaint(); };
+  r.onresult = e => {
     let txt = '';
     for (let i = e.resultIndex; i < e.results.length; i++)
       if (e.results[i].isFinal) txt += e.results[i][0].transcript;
     txt = txt.trim();
     if (!txt) return;
-    if (isEcho(txt)) return;                 // our own voice, or a repeat
-    lastHeard = norm(txt); lastHeardAt = Date.now();
-    recErrors = 0;
+    const n = norm(txt);
+    if (n === lastHeard && Date.now() - lastHeardAt < 5000) return;   // same words, same breath
+    if (isEcho(txt)) return;                                         // our own voice
+    lastHeard = n; lastHeardAt = Date.now();
+    recErrors = 0; heardCount++;
     $('#cmd').value = txt;
-    run();
+    micPaint();
+    run(true);                                                       // from the mic: no keyboard
   };
-  recog.onerror = e => {
-    const err = (e && e.error) || '';
-    if (err === 'no-speech' || err === 'aborted') return;      // normal between commands
-    recErrors++;
+  r.onerror = e => {
+    const err = (e && e.error) || 'error';
+    if (err === 'no-speech' || err === 'aborted') { micPaint(); return; }      // onend will restart
+    if (err === 'language-not-supported' && micLang !== 'en-US') {
+      micLang = 'en-US';
+      try { localStorage.setItem('beast.miclang', micLang); } catch (x) {}
+      micPaint('Mic language reset to English (US).');
+      return;
+    }
     if (/not-allowed|service-not-allowed/.test(err))
-      return stopListening('Microphone blocked. Allow it in the address bar, then tap \u{1F3A4} again.');
+      return stopListening('Microphone blocked. Allow it for this site in Chrome, then tap \u{1F3A4} again.');
     if (/network/.test(err))
-      return stopListening('Mic needs internet \u2014 Chrome sends audio to Google. Typing works offline.');
-    if (recErrors >= 3) stopListening('Mic keeps failing (' + err + '). Tap \u{1F3A4} to try again.');
+      return stopListening('Mic needs internet \u2014 Chrome sends the audio to Google. Typing still works offline.');
+    recErrors++;
+    micPaint('mic said: ' + err);
+    if (recErrors >= 4) stopListening('Mic keeps failing (' + err + '). Tap \u{1F3A4} to try again.');
   };
-  recog.onend = () => {
-    if (!listening || speakingNow) return;    // resume after the spoken reply instead
-    clearTimeout(resumeTimer);
-    resumeTimer = setTimeout(() => {
-      if (!listening || speakingNow) return;
-      try { recog.start(); } catch (e) {}
-    }, 900);   // let the speaker go quiet first, or it transcribes itself
-  };
-  try { recog.start(); } catch (e) { stopListening('Could not start the mic.'); }
+  r.onend = () => { if (listening && !speakingNow) scheduleRestart(); };   // Chrome ends sessions on its own
+  return r;
+}
+
+function restartRecog() {
+  if (!listening || speakingNow) return;
+  if (recog) { try { recog.onend = null; recog.onerror = null; recog.abort(); } catch (e) {} }
+  recog = buildRecog();        // a fresh object every time; reusing one leaves Chrome deaf
+  try { recog.start(); }
+  catch (e) { micPaint('could not start the mic (' + e.name + ')'); scheduleRestart(1200); }
+}
+function scheduleRestart(delay) {
+  clearTimeout(resumeTimer);
+  if (!listening) return;
+  resumeTimer = setTimeout(restartRecog, delay == null ? 600 : delay);
+}
+function startListening() {
+  if (!SR) { addRow({ ok: false, message: 'This browser has no speech recognition. Type instead.' }); return; }
+  primeSpeech();                    // a mic tap is our one guaranteed gesture; unlock TTS with it
+  listening = true; recErrors = 0; heardCount = 0; micProblem = '';
+  micLang = localStorage.getItem('beast.miclang') || navigator.language || 'en-US';
+  micPaint();
+  restartRecog();
+}
+function stopListening(msg) {
+  listening = false; micProblem = '';
+  clearTimeout(resumeTimer);
+  if (recog) { try { recog.onend = null; recog.abort(); } catch (e) {} recog = null; }
+  micPaint();
+  if (msg) addRow({ ok: false, message: msg });
 }
 $('#mic').onclick = () => (listening ? stopListening() : startListening());
 micPaint();
