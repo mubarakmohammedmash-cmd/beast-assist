@@ -1,179 +1,131 @@
-# Beast Assist
+# Beast AI
 
-An AI assistant that runs entirely on your Android phone. No cloud, no API keys,
-no subscription — it calls people, sets alarms, books appointments, replies to
-your messages, sends email when you get signal back, and answers questions.
-Works in airplane mode, except for the things that physically can't.
+An assistant that runs on your Android phone: it chats, sees pictures, speaks its answers,
+remembers what you tell it, keeps your reminders and alarms, launches your apps — and in
+**agent mode** it plans, runs code and hands you working files.
 
-Built for real Nigerian conditions: patchy data, power cuts, and phone plans
-where every megabyte counts.
+Built for real Nigerian conditions: patchy data, power cuts, and plans where every megabyte
+counts. The phone-side actions work in airplane mode; only the thinking needs the network.
+
+**Live:** https://beast-assist.vercel.app
+**Run it yourself:** `node server.js` → http://localhost:3000 (see below)
 
 ```
         you speak or type
                 │
                 ▼
-   whisper.cpp (local)  ──►  assistant.py  ──►  local 3B model
-                                │  rules first, model second
-                                ▼
-      ┌──────────────┬───────────────┬──────────────┬─────────────┐
-      ▼              ▼               ▼              ▼             ▼
- Android intents  MacroDroid    email outbox    notes.md    app launch
- (alarm, timer,   (call, SMS,   (sends when                 (open any
-  calendar)        calendar)     online again)                app/URL)
+   ┌────────────────────────┐        offline, no network, ever
+   │ rules engine (engine.js)├──────► alarms · timers · reminders · notes · calendar
+   └───────────┬────────────┘        dial · SMS · launch any app (intent://)
+               │ only if it is a real question
+               ▼
+      /api/chat      one call, no state  ──► Grok 4.3 · Gemini · live facts
+      /api/agent     plan → tools → answer ──► run_js · files · web
+      /api/remember  pull durable facts  ──► memory that grows on its own
+      /api/sync      cloud vault (Turso) ──► same memory on every device
 ```
 
-## Run it on a computer (localhost)
+## What it does
 
-No Termux, no Android, no install — one file, standard library only:
+**Chat** — streaming answers, spoken aloud, one-tap always-listening mic, model picker
+(Auto · smart, Grok, Gemini · fast, Deep · double-checked, Agent · does the work), chat
+history on the phone, pictures in and questions about them.
 
-```bash
-bash web/start-web.sh     # one command: finds a model, starts it, serves :8000
-python3 web/webui.py        # → http://localhost:8000
-```
+**Agent mode** — the model thinks, calls tools, reads the results, then answers:
 
-It reuses the same intent engine and the same deterministic time parser as the
-phone app, so `remind me to check the pot in 20 minutes` behaves identically.
-Reminders, notes, email queueing and links work with **no model at all**; only
-questions need one:
-
-```bash
-llama-server -m ~/models/model.gguf -c 4096 --port 8080   # in another window
-```
-
-The header chip turns green when the model is detected. Full details, including
-pointing a laptop at your phone's model over Wi-Fi, in
-[web/README.md](web/README.md).
-
-## What's in the repo
-
-| Folder | What it is | Start here |
-|---|---|---|
-| `offline-assistant/` | The assistant itself: commands, voice in, voice out, app launching | [README](offline-assistant/README.md) |
-| `offline-autoreply/` | Answers your WhatsApp/Telegram messages while you're away | [README](offline-autoreply/README.md) |
-| `web/` | Same brain, in a browser tab — runs on any computer | [README](web/README.md) |
-| `offline-runtime/` | One command that boots everything and keeps it alive | [README](offline-runtime/README.md) · [ONLINE.md](offline-runtime/ONLINE.md) |
-
-## Install order
-
-**Testing for the first time? Follow [TESTING.md](TESTING.md)** — it goes in
-stages, and stage 1 needs no model and no downloads, so you see it working in
-two minutes.
-
-```bash
-# 1. Termux, from F-Droid or GitHub releases — NOT the Play Store
-pkg install llama-cpp python curl git
-
-# 2. Put a model on the phone (3B Q4 for 8 GB RAM, 1.5B for 4-6 GB)
-mkdir -p ~/models
-curl -L -o ~/models/model.gguf \
-  "https://huggingface.co/bartowski/Qwen2.5-3B-Instruct-GGUF/resolve/main/Qwen2.5-3B-Instruct-Q4_K_M.gguf"
-
-# 3. Clone and configure
-git clone https://github.com/mubarakmohammedmash-cmd/beast-assist.git
-cd beast-assist
-cp offline-assistant/contacts.example.json offline-assistant/contacts.json
-cp offline-assistant/apps.example.json offline-assistant/apps.json
-nano offline-runtime/config.env          # set MODEL= to your .gguf
-
-# 4. Boot it
-bash offline-runtime/start-all.sh --verify
-```
-
-Then, to make it yours:
-
-```bash
-cd offline-assistant
-bash voice-picker.sh                       # choose how it sounds
-python assistant.py "call Chidi" --yes
-python assistant.py "remind me to take my drugs at 9pm" --speak
-bash voice.sh                              # talk to it
-```
-
-Boot autostart, MacroDroid wiring, and the online sync are in the runtime docs.
-
-## What it can do
-
-| Say | Does |
+| Tool | Purpose |
 |---|---|
-| `call Chidi` | dials (or opens the dialer, one tap) |
-| `text Ada saying I'm on my way` | sends SMS |
-| `remind me to take my drugs at 9pm` | calendar reminder |
-| `appointment with the dentist on tuesday at 11am` | calendar event |
-| `set alarm for 5:45am` / `set a timer for 10 minutes` | Clock |
-| `open vscode` / `go to youtube` | launches the app |
-| `open google.com` | browser |
-| `email the report to boss@work.com` | queued, sends itself when online |
-| `note buy milk` | appends to `notes.md` |
-| `what is the capital of Kenya` | answered locally |
-| `--speak` on any of the above | says it out loud |
-| `--say "hello"` | just talks |
+| `run_js` | real JavaScript in a `vm` sandbox — every number computed, code tested before delivery |
+| `write_file` | complete files (html/css/js/json/md/txt/py) delivered to the phone with save/open |
+| `read_file` | read back its own work and fix it |
+| `fetch_url` | download a page or API and actually read it |
+| `search_web` | live web search, with the source named |
 
-## The honest limits
+**Live facts, not guesses** — the server fetches exchange rates (USD/NGN and eight other
+pairs, both directions), crypto in USD and naira, weather for any city, the time anywhere,
+Wikipedia summaries and dated headlines, and hands them to the model with an instruction to
+use the exact figure. Anything time-sensitive routes to the web-grounded model first.
 
-Being straight about this is part of the design, not a disclaimer bolted on:
+**Memory** — `remember that …`, plus automatic extraction of durable facts from ordinary
+chat. Stored on the phone, injected into every question, synced to your own Turso database
+behind a passphrase only you hold.
 
-- **Offline means offline.** Email and WhatsApp cannot be sent without a
-  connection — there is no local trick around SMTP. Email is queued and sent
-  automatically the moment a connection returns. Everything else works with the
-  radio off.
-- **A 3B model is a 3B model.** Fine at routing commands and short answers, vague
-  on hard questions. That's the trade for zero data cost. A cloud model is
-  optional and opt-in.
-- **Time parsing is deterministic, not AI.** "At 7pm", "in 20 minutes", "on
-  tuesday" are parsed with regex, because a small model being wrong about your
-  6am alarm is unacceptable. The model handles the fuzzy parts only.
-- **Calendar is write-only** from Termux. Reminders work (MacroDroid reads the
-  calendar); "what's my next appointment?" does not.
-- **Wi-Fi/Bluetooth toggling** is restricted by Android itself. No AI changes
-  that.
-- **No voice cloning.** The assistant speaks in a selectable voice; it does not
-  imitate yours. That needs a GPU training pipeline, not a phone.
-- **Launching an app works; driving it does not.** No screen-reading automation.
+**Your phone, actually controlled** — alarms and timers through the Clock app, reminders with
+an internal watcher, calendar `.ics`, dial/SMS/email, and app launching by package name for
+~55 built-in apps (Dream League Soccer, WhatsApp, OPay, PalmPay, Kuda, Bolt…). Say
+`learn app <name> = <package>` for anything else. All of it with **zero network calls**.
 
-## Privacy
+**Copy, edit, export** — copy any message, edit a message you sent and resend it, export the
+whole chat as JSON, wipe everything with one button.
 
-- Inference happens on the device. Nothing is logged to anyone.
-- The auto-replier **never** uses the cloud, even if the online brain is on —
-  other people's messages stay on your phone.
-- The one credential is your SMTP App Password, stored in
-  `offline-assistant/config.json` for sending queued mail. See below.
-
-**If you fill in SMTP credentials**, stop git from tracking that file:
+## Run it on your own machine
 
 ```bash
-git update-index --assume-unchanged offline-assistant/config.json
-chmod 600 offline-assistant/config.json
+git clone https://github.com/mubarakmohammedmash-cmd/beast-assist
+cd beast-assist
+cp .env.example .env      # paste OPENROUTER_API_KEY (free at openrouter.ai/keys)
+node server.js
 ```
 
-## Requirements
+```
+  Beast AI — local server
+  ─────────────────────────────────────────────
+  this PC     : http://localhost:3000
+  same Wi-Fi  : http://192.168.x.x:3000   (open this on your phone)
+```
 
-- Android 8+ (64-bit arm64), Termux from F-Droid
-- 8 GB RAM for a 3B model; 4–6 GB works with 1.5B
-- ~3 GB storage for the model, more for whisper
-- No root, no Google services, no account
+`server.js` has **no dependencies**: it serves `live/` and mounts the same three serverless
+functions Vercel runs, so localhost is not a mock — it hits the real models and your real
+vault. Binds `0.0.0.0`, so your phone can use your PC as the backend on the same Wi-Fi
+(voice needs a secure context, so it stays on `localhost` unless you add HTTPS).
+
+## Deploy
+
+Static site in `live/`, functions in `api/`, deployed to Vercel with `outputDirectory: live`
+and build/install commands set to `true`. Environment variables (never in the repo):
+
+| Variable | Needed for |
+|---|---|
+| `OPENROUTER_API_KEY` | the brains — chat, agent, fact extraction, web search |
+| `GOOGLE_API_KEY`, `GROK_API_KEY` | optional direct providers, used last in the fallback chain |
+| `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN` | the cloud vault |
+
+## Layout
+
+```
+live/            the app: template.html (source) + engine.js → index.html via build.py
+live/index.html  built page, served directly — do not hand-edit
+api/chat.js      streaming proxy: live-data tools, model ladder, prompt, long-chat summariser
+api/agent.js     the tool loop
+api/remember.js  fact extraction
+api/sync.js      Turso vault over the libsql HTTP pipeline
+server.js        local server that mounts all four
+offline-*/       the original offline assistant, runtime scripts and references
+web/             python web UI for the offline engine
+```
+
+Rebuild the page after editing `live/template.html`:
+
+```bash
+python3 live/build.py && node --check /tmp/extracted.js
+```
+
+## Honest limits
+
+- **The brain is capped by credits, not code.** The OpenRouter account runs at $0, which
+  allows only a small per-step budget and rules out the frontier models entirely (they
+  answer 402). The agent adapts to that; adding credit and switching one constant is the
+  single biggest upgrade available.
+- **The cloud vault is only as safe as your passphrase.** Only `sha256("beastai.vault.v1:" +
+  passphrase)` is sent, and that hash *is* the row key — so nobody can read a vault without
+  it, and nobody can recover it if you forget it.
+- **Images are never synced.** The vault holds text, actions and file names only.
+- **No shell on your phone.** Agent tools run server-side. Running commands on the device
+  would mean handing a cloud model root; that is not wired up on purpose.
+- WhatsApp and friends launch by package name — that is the supported Android path, and it
+  never sends you to the Play Store.
 
 ## Licence
 
-No licence file yet — it's your code, add one when you decide how you want to
-share it. (MIT is the usual choice for something like this.)
-
-## The live browser build
-
-`live/index.html` is a single self-contained page — the same rules engine, ported to
-JavaScript, no server needed. Open it directly, or use the hosted copy:
-
-    https://beast-assist-mubarakmohammedmash-4634.vercel.app
-
-`live/engine.js` holds the port of `rule_intent` / `parse_when` / `strip_time` /
-`tidy_title`; `live/build.py` inlines it into `live/index.html`. The port is checked
-against the Python original on 20 phrases (times, spans, titles and intents all match).
-
-What the browser build can and cannot do:
-
-| | phone/PC app | browser build |
-|---|---|---|
-| reminders, timers, alarms, notes | yes | yes (kept in browser storage) |
-| open a site | launches the app | opens the URL / searches |
-| call, SMS | dials, sends | `tel:` / `sms:` link |
-| email | real SMTP or Gmail | queued + `mailto:` link |
-| questions | local model | only if you connect one under "Brain" |
+Personal project, shared as-is. Keys, tokens and the vault passphrase are yours; they are
+gitignored and never committed.
