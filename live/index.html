@@ -1614,6 +1614,19 @@ async function send() {
     /* Some models print their tool call as text ("tool_code / print(default_api.run_js(…))")
        instead of calling the tool. That is not an answer: clean it, and if nothing usable is
        left, ask again plainly without tools. The phone never sees the code. */
+    /* If the agent gives up ("I could not finish that one", "brain busy", nothing at all) the
+       phone still gets a real answer: ask again through the plain chat route, which needs no
+       tools and no credits-heavy loop. Never leave a dead end on screen. */
+    const gaveUp = !said || /could not finish that one|brain busy|I got nothing back|tried: /i.test(said);
+    if (gaveUp && !files.length) {
+      chat[idx].steps = (chat[idx].steps || []).concat('asking again, plainly').slice(-8);
+      bump(idx);
+      try {
+        const again = await ask(withMemory, part => { chat[idx].content = part; bump(idx); });
+        const retry = scrubToolSyntax((again.full || chat[idx].content || '').trim());
+        if (retry && !/could not finish that one|I got nothing back/i.test(retry)) said = retry;
+      } catch (e) {}
+    }
     if (looksLikeToolSyntax(said)) {
       chat[idx].steps = (chat[idx].steps || []).concat('saying that in words').slice(-8);
       bump(idx);
