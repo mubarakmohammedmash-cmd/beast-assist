@@ -27,6 +27,7 @@ where every megabyte counts.
 No Termux, no Android, no install — one file, standard library only:
 
 ```bash
+bash web/start-web.sh     # one command: finds a model, starts it, serves :8000
 python3 web/webui.py        # → http://localhost:8000
 ```
 
