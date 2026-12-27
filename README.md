@@ -28,8 +28,14 @@ counts. The phone-side actions work in airplane mode; only the thinking needs th
 ## What it does
 
 **Chat** — streaming answers, spoken aloud, one-tap always-listening mic, model picker
-(Auto · smart, Grok, Gemini · fast, Deep · double-checked, Agent · does the work), chat
-history on the phone, pictures in and questions about them.
+(Auto · smart, Grok, Gemini · fast, Deep · double-checked, Agent · does the work), pictures
+in and questions about them.
+
+**Conversations** — ☰ opens a drawer of your chats, newest first, with message counts and
+times: search across titles and message text, rename, delete, and ＋ for a new one. Each
+conversation keeps its own history and gets titled from your first message; the tab title
+follows it. Nothing is wiped when you start a new chat, and the vault carries the whole list
+to your other devices.
 
 **Agent mode** — the model thinks, calls tools, reads the results, then answers:
 
@@ -56,7 +62,7 @@ an internal watcher, calendar `.ics`, dial/SMS/email, and app launching by packa
 `learn app <name> = <package>` for anything else. All of it with **zero network calls**.
 
 **Copy, edit, export** — copy any message, edit a message you sent and resend it, export the
-whole chat as JSON, wipe everything with one button.
+conversation as JSON, wipe everything with one button.
 
 ## Run it on your own machine
 
