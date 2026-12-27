@@ -34,3 +34,21 @@ anything else goes in the **Apps (Android)** card as `name = package`.
 
 The same command on the phone build really launches the app (`monkey -p <pkg>`),
 because there the app list is readable.
+
+
+## Cloud vault (Turso)
+
+Memory, chat, reminders, notes and taught apps can live in a Turso database, so a second
+phone picks up where the first left off.
+
+- Database: `libsql://beast-ai-mmohammed.aws-us-west-2.turso.io`
+- Table, created automatically: `vault(k TEXT PRIMARY KEY, memory TEXT, chat TEXT, state TEXT, apps TEXT, updated INTEGER)`
+- Server code: `api/sync.js` (HTTP pipeline API). Env: `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN`.
+- The row key is `sha256("beastai.vault.v1:" + passphrase)`, computed **on the phone**. The
+  passphrase is never sent anywhere, so the database cannot be read without it.
+- In the app: tap the 🧠 chip → *connect a passphrase*. Same passphrase on another phone =
+  same vault. Push is debounced 1.2 s after every change; pull happens on boot.
+- Images are stripped from the cloud copy. The phone copy stays authoritative and offline-first.
+
+Lost passphrase = unreachable vault (no reset). Lost Turso token = rotate it in the dashboard
+and update `TURSO_AUTH_TOKEN`, then redeploy.
