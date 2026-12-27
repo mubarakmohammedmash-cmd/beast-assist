@@ -42,6 +42,15 @@
   .msgops button{background:transparent;border:1px solid var(--line);color:var(--dim);border-radius:8px;
                  font:inherit;font-size:11px;padding:4px 9px;cursor:pointer;-webkit-tap-highlight-color:transparent}
   .msgops button:active{background:#16202b;color:var(--txt)}
+  .steps{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+  .steps span{font-size:11px;color:var(--acc);border:1px solid #21486e;background:#0c1a28;
+              border-radius:999px;padding:3px 9px}
+  .filecard{display:flex;align-items:center;gap:8px;margin-top:8px;border:1px solid var(--line);
+            border-radius:10px;padding:8px 10px;background:#0e141b;font-size:12px}
+  .filecard b{color:var(--txt);font-weight:600;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .filecard i{color:var(--dim);font-style:normal;font-size:11px}
+  .filecard button{background:transparent;border:1px solid var(--line);color:var(--acc);border-radius:7px;
+                   font:inherit;font-size:11px;padding:4px 8px;cursor:pointer}
   .tag{font-size:11px;color:var(--dim);margin-top:6px}
   .acts{margin-top:8px;display:flex;flex-wrap:wrap;gap:8px}
   .acts a{display:inline-block;font-size:13px;color:var(--acc);border:1px solid var(--line);border-radius:999px;padding:6px 11px;text-decoration:none}
@@ -72,6 +81,7 @@
     <option value="grok">Grok</option>
     <option value="gemini">Gemini · fast</option>
     <option value="deep">Deep · double-checked</option>
+    <option value="agent">Agent · does the work</option>
   </select>
   <span class="chip" id="vchip">🔊 <b id="vstate">voice on</b></span>
   <span class="chip" id="mchip">🧠 <b id="mcount">memory 0</b></span>
@@ -336,8 +346,17 @@ function saveChat() {
     const tail = chat.slice(-40);
     let imgs = 0;
     const trimmed = tail.map(m => {
-      if (m.image) { imgs++; if (imgs > 2) { const c = Object.assign({}, m); delete c.image; return c; } }
-      return m;
+      let c = m;
+      if (m.image) {
+        imgs++;
+        if (imgs > 2) { c = Object.assign({}, m); delete c.image; }
+      }
+      if (c.files && c.files.some(f => (f.content || '').length > 60000)) {
+        c = Object.assign({}, c);
+        c.files = c.files.map(f => (f.content || '').length > 60000
+          ? { path: f.path, content: '', big: true } : f);
+      }
+      return c;
     });
     localStorage.setItem(CHAT_KEY, JSON.stringify(trimmed));
   } catch (e) {}
@@ -418,7 +437,11 @@ async function sha256hex(str) {
 function cloudStripChat() {
   // images are megabytes; the cloud copy keeps text and actions only
   return chat.filter(m => !m.pending).slice(-40).map(m => {
-    const c = Object.assign({}, m); delete c.image; return c;
+    const c = Object.assign({}, m);
+    delete c.image;
+    if (c.files) c.files = c.files.map(f => ({ path: f.path, content: '' }));
+    if (c.steps) delete c.steps;
+    return c;
   });
 }
 async function cloudCall(op, extra) {
@@ -641,6 +664,8 @@ function render() {
   box.innerHTML = chat.map((m, i) => {
     const me = m.role === 'user';
     const body = m.pending && !m.content ? '<span class="dots"></span>' : md(m.content);
+    const stepRow = (m.steps && m.steps.length)
+      ? '<div class="steps">' + m.steps.slice(-6).map(x => '<span>' + esc(x) + '</span>').join('') + '</div>' : '';
     const img = m.image ? '<img src="' + esc(m.image) + '" alt="picture">' : '';
     let acts = '';
     if (m.launch) acts += '<a href="' + esc(intentUrl(m.launch.pkg)) + '">Open ' + esc(m.launch.label) + ' ▸</a>';
@@ -655,9 +680,43 @@ function render() {
         '<button data-copy="' + i + '" title="Copy this text">\u29c9 copy</button>' +
         (me ? '<button data-edit="' + i + '" title="Edit and send again">\u270e edit</button>' : '') +
       '</div>';
-    return '<div class="msg ' + (me ? 'me' : 'ai') + '"><div class="bubble">' + body + img +
+    const fileCards = (m.files || []).map((f, j) =>
+      '<div class="filecard"><b>' + esc(f.path) + '</b><i>' + Math.round((f.content || '').length / 102.4) / 10 + ' KB</i>' +
+      '<button data-save="' + i + ':' + j + '">save</button>' +
+      (/[.](html?|txt|md|json|css|js|svg)$/i.test(f.path) ? '<button data-open="' + i + ':' + j + '">open</button>' : '') +
+      '</div>').join('');
+    return '<div class="msg ' + (me ? 'me' : 'ai') + '"><div class="bubble">' + body + img + stepRow + fileCards +
            (acts ? '<div class="acts">' + acts + '</div>' : '') + tag + ops + '</div></div>';
   }).join('');
+  box.querySelectorAll('[data-save]').forEach(b => {
+    b.onclick = ev => {
+      ev.preventDefault();
+      const [i, j] = b.dataset.save.split(':').map(Number);
+      const f = ((chat[i] || {}).files || [])[j];
+      if (!f) return;
+      const type = /\.html?$/i.test(f.path) ? 'text/html' : /\.json$/i.test(f.path) ? 'application/json'
+        : /\.md$/i.test(f.path) ? 'text/markdown' : 'text/plain';
+      const ok = downloadFile(f.path, f.content, type);
+      b.textContent = ok ? '\u2713 saved' : 'blocked';
+      setTimeout(() => { b.textContent = 'save'; }, 1500);
+      if (!ok) addRowHint('This browser refused the download. Use copy instead.');
+    };
+  });
+  box.querySelectorAll('[data-open]').forEach(b => {
+    b.onclick = ev => {
+      ev.preventDefault();
+      const [i, j] = b.dataset.open.split(':').map(Number);
+      const f = ((chat[i] || {}).files || [])[j];
+      if (!f) return;
+      const type = /\.html?$/i.test(f.path) ? 'text/html' : /\.md$/i.test(f.path) ? 'text/markdown' : 'text/plain';
+      try {
+        const url = URL.createObjectURL(new Blob([f.content], { type }));
+        const w = window.open(url, '_blank');
+        if (!w) addRowHint('The browser blocked the new tab \u2014 use save instead.');
+        setTimeout(() => { try { URL.revokeObjectURL(url); } catch (e) {} }, 60000);
+      } catch (e) { addRowHint('Could not open it here \u2014 use save instead.'); }
+    };
+  });
   box.querySelectorAll('[data-copy]').forEach(b => {
     b.onclick = async ev => {
       ev.preventDefault();
@@ -711,7 +770,9 @@ function bump(i) {                       // update one bubble without rebuilding
   if (!el) { render(); return; }
   const m = chat[i];
   const bubble = el.querySelector('.bubble');
-  bubble.innerHTML = (m.pending && !m.content ? '<span class="dots"></span>' : md(m.content)) +
+  const st = (m.steps && m.steps.length)
+    ? '<div class="steps">' + m.steps.slice(-6).map(x => '<span>' + esc(x) + '</span>').join('') + '</div>' : '';
+  bubble.innerHTML = (m.pending && !m.content ? '<span class="dots"></span>' : md(m.content)) + st +
                      (m.model ? '<div class="tag">' + esc(prettyModel(m.model)) + '</div>' : '');
   const sc = $('#scroll'); sc.scrollTop = sc.scrollHeight;
 }
@@ -962,6 +1023,50 @@ function runLocal(text) {
 }
 
 /* ── network: stream from /api/chat ─────────────────────────────────────── */
+/* Agent mode: the model plans, calls tools, and only then answers. Steps arrive live. */
+async function askAgent(messages, onDelta, onStep) {
+  const r = await fetch('/api/agent', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ messages, stream: true }),
+  });
+  if (!r.ok) {
+    let why = '';
+    try { why = (await r.text()).slice(0, 300); } catch (e) {}
+    throw new Error('HTTP ' + r.status + (why ? ' — ' + why : ''));
+  }
+  const model = r.headers.get('X-Beast-Model') || 'agent';
+  if (!String(r.headers.get('Content-Type') || '').includes('event-stream')) {
+    const j = await r.json();
+    const out = (((j.choices || [])[0] || {}).message || {}).content || '';
+    onDelta(out);
+    return { model, full: out, files: j.files || [] };
+  }
+  const reader = r.body.getReader();
+  const dec = new TextDecoder();
+  let buf = '', full = '', files = [];
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buf += dec.decode(value, { stream: true });
+    const lines = buf.split('\n');
+    buf = lines.pop() || '';
+    for (const line of lines) {
+      const t = line.trim();
+      if (!t.startsWith('data:')) continue;
+      const payload = t.slice(5).trim();
+      if (payload === '[DONE]') continue;
+      let j;
+      try { j = JSON.parse(payload); } catch (e) { continue; }
+      if (j.beast_step && onStep) onStep(j.beast_step.label);
+      if (j.beast_files_full) files = j.beast_files_full;
+      const piece = (((j.choices || [])[0] || {}).delta || {}).content || '';
+      if (piece) { full += piece; onDelta(full); }
+    }
+  }
+  return { model, full, files };
+}
+
 async function ask(messages, onDelta) {
   const r = await fetch('/api/chat', {
     method: 'POST',
@@ -1050,7 +1155,10 @@ async function send() {
   }
 
   busy = true; $('#send').disabled = true;
-  const idx = push({ role: 'assistant', content: '', pending: true });
+  const chosen = $('#route').value;
+  const workAsk = /\b(build|make me|create|write (me )?(a|an)?\s*(code|script|program|app|page|website|function|bot|tool|html|file)|fix (this|my) (code|bug|script)|debug|refactor|code (me|this)|script|html|css|website|landing page|calculator|game|automation)\b/i.test(text);
+  const agentMode = chosen === 'agent' || (chosen === 'auto' && workAsk && !!text);
+  const idx = push({ role: 'assistant', content: '', pending: true, steps: agentMode ? ['working out how'] : undefined });
   const history = chat.filter(m => !m.pending).slice(-26).map(m => {
     if (m.image) {
       return { role: m.role, content: [
@@ -1062,10 +1170,23 @@ async function send() {
   });
   const withMemory = [{ role: 'system', content: systemPrompt() }].concat(history);
   try {
-    const { model, full } = await ask(withMemory, partial => { chat[idx].content = partial; bump(idx); });
+    let model, full, files = [];
+    if (agentMode) {
+      const out = await askAgent(withMemory,
+        partial => { chat[idx].content = partial; bump(idx); },
+        label => {
+          chat[idx].steps = (chat[idx].steps || []).concat(label).slice(-8);
+          bump(idx);
+        });
+      model = out.model; full = out.full; files = out.files || [];
+    } else {
+      const out = await ask(withMemory, partial => { chat[idx].content = partial; bump(idx); });
+      model = out.model; full = out.full;
+    }
     chat[idx].pending = false;
     chat[idx].content = (chat[idx].content || full || '').trim() || 'I got nothing back from the model.';
     chat[idx].model = model;
+    if (files.length) chat[idx].files = files;
     saveChat(); render();
     speak(chat[idx].content);
     learnQuietly();

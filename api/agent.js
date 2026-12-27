@@ -1,0 +1,345 @@
+/**
+ * Beast AI — agent mode.
+ *
+ * The chat endpoint answers questions. This one *does work*: the model plans, calls tools,
+ * sees the results, and only then writes the answer — compute, read pages, search, write
+ * files and run the code it wrote. Same brain, same keys, but with hands.
+ *
+ *   POST /api/agent
+ *   { messages: [...], stream?: boolean }
+ *
+ * Tools: run_js, write_file, read_file, list_files, fetch_url, search_web.
+ * Files it writes are returned to the phone so they can be saved and opened.
+ */
+
+const vm = require('vm');
+const { gatherLiveData } = require('./chat.js');
+
+const KEY = () => process.env.OPENROUTER_API_KEY || '';
+const URL = 'https://openrouter.ai/api/v1/chat/completions';
+const MODEL = 'x-ai/grok-4.3';
+const MAX_STEPS = 4;
+
+const hits = new Map();
+function limited(ip, max = 60) {
+  const now = Date.now();
+  const b = hits.get(ip) || { at: now, n: 0 };
+  if (now - b.at > 3600_000) { b.at = now; b.n = 0; }
+  b.n++;
+  hits.set(ip, b);
+  return b.n > max;
+}
+
+/* ── tools ─────────────────────────────────────────────────────────────── */
+function runJs(code) {
+  const logs = [];
+  const sandbox = {
+    console: { log: (...a) => logs.push(a.map(fmt).join(' ')), error: (...a) => logs.push(a.map(fmt).join(' ')) },
+    Math, JSON, Date, Number, String, Boolean, Array, Object, RegExp, Map, Set,
+    parseInt, parseFloat, isNaN, isFinite, encodeURIComponent, decodeURIComponent,
+  };
+  const ctx = vm.createContext(sandbox);
+  try {
+    const value = vm.runInContext(String(code).slice(0, 20000), ctx, { timeout: 3000 });
+    return { ok: true, value: fmt(value), logs: logs.slice(0, 40) };
+  } catch (e) {
+    return { ok: false, error: String(e.message || e).slice(0, 400), logs: logs.slice(0, 40) };
+  }
+}
+function fmt(v) {
+  if (typeof v === 'string') return v;
+  try { return JSON.stringify(v); } catch { return String(v); }
+}
+function stripHtml(html) {
+  return String(html)
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+    .replace(/\s+/g, ' ').trim();
+}
+async function fetchUrl(url, ms = 9000) {
+  if (!/^https?:\/\//i.test(url)) return { ok: false, error: 'only http(s) URLs' };
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), ms);
+  try {
+    const r = await fetch(url, { signal: ctrl.signal, headers: { 'User-Agent': 'Mozilla/5.0 BeastAI/1.0' } });
+    if (!r.ok) return { ok: false, error: 'HTTP ' + r.status };
+    const type = String(r.headers.get('content-type') || '');
+    const body = (await r.text()).slice(0, 400000);
+    const text = /json|text\/plain/.test(type) ? body : stripHtml(body);
+    return { ok: true, url, text: text.slice(0, 7000) };
+  } catch (e) {
+    return { ok: false, error: String(e.message || e).slice(0, 200) };
+  } finally { clearTimeout(t); }
+}
+async function searchWeb(q) {
+  // OpenRouter's ":online" model does the searching; we just relay what it finds.
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), 20000);
+  try {
+    const r = await fetch(URL, {
+      method: 'POST', signal: ctrl.signal,
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + KEY() },
+      body: JSON.stringify({
+        model: 'google/gemini-2.5-flash-lite:online', max_tokens: 700, temperature: 0.1,
+        messages: [
+          { role: 'system', content: 'Search the web and report. Give up to 5 findings, each one line: ' +
+            'fact — source name — url. Only what you actually found. No preamble.' },
+          { role: 'user', content: q },
+        ],
+      }),
+    });
+    if (!r.ok) return { ok: false, error: 'search HTTP ' + r.status };
+    const j = await r.json();
+    const txt = (((j.choices || [])[0] || {}).message || {}).content || '';
+    return txt.trim() ? { ok: true, results: txt.trim().slice(0, 4000) } : { ok: false, error: 'nothing found' };
+  } catch (e) {
+    return { ok: false, error: String(e.message || e).slice(0, 200) };
+  } finally { clearTimeout(t); }
+}
+
+const TOOLS = [
+  { type: 'function', function: {
+    name: 'run_js',
+    description: 'Run JavaScript and get the value back. Use it for ALL maths and to test code you write.',
+    parameters: { type: 'object', properties: { code: { type: 'string' } }, required: ['code'] } } },
+  { type: 'function', function: {
+    name: 'write_file',
+    description: 'Create a complete file for the user (html, css, js, json, md, txt, py).',
+    parameters: { type: 'object', properties: { path: { type: 'string' }, content: { type: 'string' } }, required: ['path', 'content'] } } },
+  { type: 'function', function: {
+    name: 'read_file',
+    description: 'Read a file you wrote earlier.',
+    parameters: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] } } },
+  { type: 'function', function: {
+    name: 'fetch_url',
+    description: 'Download a web page or API response as text.',
+    parameters: { type: 'object', properties: { url: { type: 'string' } }, required: ['url'] } } },
+  { type: 'function', function: {
+    name: 'search_web',
+    description: 'Search the live web for anything recent or factual.',
+    parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] } } },
+];
+const COMPACT_TOOLS = [TOOLS[0], TOOLS[1], TOOLS[4]];
+
+const SYSTEM = [
+  'You are Beast AI in agent mode: you do the work instead of describing it.',
+  'Loop: think, call a tool, read the result, repeat. Then answer.',
+  'Rules that make you useful:',
+  '- Never do arithmetic in your head. Call run_js. Never state a number you did not compute or read.',
+  '- Asked for an app, a page, a script or a fix: write the complete file with write_file, then run its logic with run_js to prove it works, fix it, and only then answer.',
+  '- Asked about the world: search_web or fetch_url the source before answering. Name the source.',
+  '- Read what a tool returns before deciding the next step. If a tool fails, try a different approach instead of repeating it.',
+  '- Two calls of the same tool is enough. After that, write the answer with what you have.',
+  '- You get four tool steps in total. Spend them and then answer.',
+  '- When you deliver files, say in one line what each file is and how to open it.',
+  '- Write the final answer plainly and briefly; it may be read aloud. No tool-call narration, no JSON.',
+  '- If you cannot finish, say exactly what you tried and what is missing. Never invent success.',
+].join('\n');
+
+/* ── the loop ──────────────────────────────────────────────────────────── */
+async function callModel(messages, opts) {
+  const o = opts || {};
+  // This account sits at $0 credits, so OpenRouter allows only a small in-flight budget:
+  // prompt + max_tokens must stay under it. When it refuses, ask again smaller instead of
+  // giving up. The final write-up runs without tools, which is what makes it affordable.
+  const plan = o.tools === false
+    ? [{ mt: 1600, tools: [], model: o.model }, { mt: 1100, tools: [], model: o.model },
+       { mt: 800, tools: [], model: 'google/gemini-2.5-flash-lite' }]
+    : [
+        { mt: 900, tools: TOOLS, model: o.model },
+        { mt: 650, tools: TOOLS, model: o.model },
+        { mt: 500, tools: COMPACT_TOOLS, model: o.model || 'google/gemini-2.5-flash-lite' },
+        { mt: 450, tools: COMPACT_TOOLS, model: 'google/gemini-2.5-flash-lite' },
+      ];
+
+  let lastError = '';
+  for (const step of plan) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 70000);
+    try {
+      const payload = {
+        model: step.model || MODEL,
+        messages,
+        max_tokens: step.mt,
+        temperature: 0.2,
+      };
+      if (step.tools && step.tools.length) { payload.tools = step.tools; payload.tool_choice = 'auto'; }
+      const r = await fetch(URL, {
+        method: 'POST', signal: ctrl.signal,
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + KEY(),
+          'HTTP-Referer': 'https://beast-assist.vercel.app', 'X-Title': 'Beast AI' },
+        body: JSON.stringify(payload),
+      });
+      const raw = await r.text();
+      if (r.ok) {
+        const j = JSON.parse(raw);
+        const m = ((j.choices || [])[0] || {}).message;
+        if (m) return { message: m, model: payload.model };
+        lastError = 'no message';
+        continue;
+      }
+      lastError = 'HTTP ' + r.status + ' ' + raw.slice(0, 140);
+      if (r.status === 402 || r.status === 429) { await new Promise(d => setTimeout(d, 700)); continue; }
+      return { error: lastError };
+    } catch (e) {
+      lastError = String(e.message || e).slice(0, 140);
+      await new Promise(d => setTimeout(d, 500));
+    } finally { clearTimeout(timer); }
+  }
+  return { error: lastError };
+}
+
+async function runAgent(askText, history, live, onStep) {
+  const files = new Map();
+  const steps = [];
+  const messages = [{ role: 'system', content: SYSTEM }];
+  if (live && live.length) {
+    messages.push({ role: 'system', content: 'LIVE DATA the app fetched for you:\n' + live.join('\n') });
+  }
+  messages.push(...history);
+
+  const exec = async (name, args) => {
+    if (name === 'run_js') return runJs(args.code || '');
+    if (name === 'write_file') {
+      const p = String(args.path || 'file.txt').replace(/^\/+/, '').slice(0, 120);
+      const c = String(args.content == null ? '' : args.content);
+      if (c.length > 300000) return { ok: false, error: 'file too large (300 KB max)' };
+      files.set(p, c);
+      return { ok: true, path: p, bytes: c.length, files: [...files.keys()] };
+    }
+    if (name === 'read_file') {
+      const p = String(args.path || '');
+      return files.has(p) ? { ok: true, path: p, content: files.get(p) } : { ok: false, error: 'no such file: ' + p };
+    }
+    if (name === 'list_files') return { ok: true, files: [...files.entries()].map(([p, c]) => p + ' (' + c.length + ' bytes)') };
+    if (name === 'fetch_url') return fetchUrl(String(args.url || ''));
+    if (name === 'search_web') return searchWeb(String(args.query || ''));
+    return { ok: false, error: 'unknown tool ' + name };
+  };
+
+  let answer = '';
+  let usedModel = MODEL;
+  const seenCalls = new Set();
+  for (let stepNo = 0; stepNo < MAX_STEPS; stepNo++) {
+    const res = await callModel(messages);
+    if (res.error) {
+      steps.push({ label: 'brain busy', detail: res.error });
+      if (onStep) onStep({ label: 'brain was busy' });
+      break;
+    }
+    usedModel = res.model || usedModel;
+    const m = res.message;
+    const calls = m.tool_calls || [];
+    if (!calls.length) {
+      answer = String(m.content || '').trim();
+      if (answer) break;
+    }
+    if (calls.length) {
+      messages.push({ role: 'assistant', content: m.content || '', tool_calls: calls });
+      for (const c of calls) {
+        let args = {};
+        try { args = JSON.parse((c.function && c.function.arguments) || '{}'); } catch {}
+        const name = (c.function && c.function.name) || '';
+        const label = name === 'run_js' ? 'computing'
+          : name === 'write_file' ? 'writing ' + (args.path || 'a file')
+          : name === 'search_web' ? 'searching: ' + String(args.query || '').slice(0, 40)
+          : name === 'fetch_url' ? 'reading ' + String(args.url || '').slice(0, 40)
+          : name;
+        if (onStep) onStep({ label });
+        steps.push({ label });
+        const out = await exec(name, args);
+        messages.push({ role: 'tool', tool_call_id: c.id, content: fmt(out).slice(0, 3000) });
+      }
+      // A tool called twice with the same arguments will not change anything: stop looping.
+      const sig = calls.map(c => (c.function && c.function.name) + '|' + (c.function && c.function.arguments)).join(';');
+      if (seenCalls.has(sig)) break;
+      seenCalls.add(sig);
+      continue;
+    }
+    break;
+  }
+
+  // The final answer is written without tools, so it gets a real token budget.
+  if (!answer) {
+    const done = messages.filter(m => m.role === 'tool').map(m => String(m.content).slice(0, 900)).join('\n---\n');
+    if (done) {
+      if (onStep) onStep({ label: 'writing the answer' });
+      const wrap = await callModel([
+        ...messages.filter(m => m.role === 'user' || (m.role === 'system')),
+        { role: 'system', content: 'Tool results so far (use only these facts):\n' + done.slice(0, 4000) },
+        { role: 'user', content: 'Now answer my request in plain words. If you wrote files, name them and say how to open them.' },
+      ], { tools: false });
+      if (wrap.message) answer = String(wrap.message.content || '').trim();
+      if (wrap.model) usedModel = wrap.model;
+    }
+  }
+  if (!answer) {
+    answer = files.size
+      ? 'Done — ' + [...files.keys()].join(', ') + '. Tap a file below to save or open it.'
+      : 'I could not finish that one. ' + (steps.length ? 'I tried: ' + steps.map(s => s.label).join(', ') + '.' : '');
+  }
+  return { answer, files: [...files.entries()].map(([path, content]) => ({ path, content })), steps, model: usedModel };
+}
+
+module.exports = async function handler(req, res) {
+  res.setHeader('Cache-Control', 'no-store');
+  if (req.method !== 'POST') return res.status(405).json({ error: 'POST only' });
+
+  const host = req.headers.host || '';
+  const origin = req.headers.origin || req.headers.referer || '';
+  if (origin && host && !origin.includes(host)) {
+    return res.status(403).json({ error: 'This endpoint only serves its own site.' });
+  }
+  const ip = (req.headers['x-forwarded-for'] || '').split(',')[0].trim() || 'unknown';
+  if (limited(ip)) return res.status(429).json({ error: 'Too many agent runs this hour. Rest a little.' });
+  if (!KEY()) return res.status(500).json({ error: 'No OpenRouter key configured on the server.' });
+
+  let body;
+  try { body = typeof req.body === 'string' ? JSON.parse(req.body) : (req.body || {}); }
+  catch { return res.status(400).json({ error: 'bad json' }); }
+
+  const messages = (body.messages || []).filter(m => m && (m.role === 'user' || m.role === 'assistant'))
+    .slice(-16);
+  if (!messages.length) return res.status(400).json({ error: 'Nothing to do.' });
+
+  const lastUser = [...messages].reverse().find(m => m.role === 'user');
+  const askText = lastUser ? String(lastUser.content || '') : '';
+  const live = askText ? await gatherLiveData(askText) : [];
+  const stream = body.stream !== false;
+
+  if (!stream) {
+    const out = await runAgent(askText, messages, live, null);
+    res.setHeader('X-Beast-Provider', 'OpenRouter');
+    res.setHeader('X-Beast-Model', (out.model || MODEL) + ' (agent)');
+    return res.json({
+      choices: [{ message: { role: 'assistant', content: out.answer }, finish_reason: 'stop' }],
+      model: MODEL + ' (agent)',
+      steps: out.steps,
+      files: out.files,
+    });
+  }
+
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('X-Accel-Buffering', 'no');
+  res.setHeader('X-Beast-Provider', 'OpenRouter');
+  res.setHeader('X-Beast-Model', MODEL + ' (agent)');
+  res.status(200);
+  const send = obj => { try { res.write('data: ' + JSON.stringify(obj) + '\n\n'); } catch {} };
+
+  send({ beast_step: { label: 'planning' } });
+  const out = await runAgent(askText, messages, live, s => send({ beast_step: s }));
+  if (out.files.length) send({ beast_files: out.files.map(f => ({ path: f.path, bytes: f.content.length })) });
+
+  // stream the answer in slices so it types out instead of appearing all at once
+  for (let i = 0; i < out.answer.length; i += 48) {
+    send({ choices: [{ delta: { content: out.answer.slice(i, i + 48) } }] });
+  }
+  send({ beast_files_full: out.files });
+  res.write('data: [DONE]\n\n');
+  res.end();
+};
+
+module.exports.runAgent = runAgent;

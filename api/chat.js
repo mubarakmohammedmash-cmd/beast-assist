@@ -505,3 +505,6 @@ module.exports = async function handler(req, res) {
     vision: wantsVision,
   });
 };
+
+// agent.js reuses the live-data gatherer, so both endpoints see the same facts
+module.exports.gatherLiveData = gatherLiveData;

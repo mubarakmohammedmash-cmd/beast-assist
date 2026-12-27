@@ -38,6 +38,7 @@ const PORT = Number(process.env.PORT || 3000);
 /* ── the serverless functions, mounted as-is ───────────────────────────── */
 const APIS = {
   '/api/chat': require('./api/chat.js'),
+  '/api/agent': require('./api/agent.js'),
   '/api/remember': require('./api/remember.js'),
   '/api/sync': require('./api/sync.js'),
 };
