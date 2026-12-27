@@ -1311,18 +1311,25 @@ function runLocal(text) {
   }
   if (/^(\/new|new chat|clear chat)$/i.test(low)) { startNewChat(); return { message: 'New chat.' }; }
 
-  // "localhost", "run it", "preview" — run the last thing I built, right here in the app
-  if (/^(?:(?:run|open|start|serve|preview)\s+)?(?:it|that|this|the\s+(?:app|page|site|server))?$|^(?:localhost|127\.0\.0\.1)(?::\d+)?$|^(?:run|open|start|preview)\b.*(?:it|that|app|page|site)/i.test(low)) {
+  /* "localhost" however it is typed — local host, local-host, localhost:8000, 127.0.0.1 —
+     plus "run it", "preview", "start a server". These never reach the model: the app runs
+     pages itself, and a phone has no terminal to be told about. */
+  const sq = low.replace(/[\s\-_.:!?"'()]+/g, '');
+  const asksLocal = /localhost|127001|local(host|server|hosting|site|build)/.test(sq);
+  const asksRun = /^(run|start|serve|host|preview|show|open)(it|that|this|theapp|thepage|thesite|theserver)?$/.test(sq);
+  if (asksLocal || asksRun) {
     const built = [...chat].reverse().find(m => (m.files || []).some(f => runnable(f) && (f.content || '')));
-    if (!built) {
-      return { message: 'Nothing is built yet in this chat. Ask me for a page — "build me a calculator" — ' +
-        'then say "run it" and it opens here, inside Beast AI. No link, no website.' };
+    if (built) {
+      const j = built.files.findIndex(f => runnable(f) && f.content);
+      runHere(chat.indexOf(built), j);
+      return { message: 'Running ' + built.files[j].path + ' here — it is on this page now. ' +
+        'Tap \u2922 full for the whole screen. No terminal, no link.' };
     }
-    const j = built.files.findIndex(f => runnable(f) && f.content);
-    const idx = chat.indexOf(built);
-    chat[idx] = built;
-    runHere(idx, j);
-    return { message: 'Running ' + built.files[j].path + ' here — it is on this page now.' };
+    return { message: 'There is nothing built in this chat to run yet — ask me for a page ' +
+      '("build me a calculator") and it runs right here when it is ready.\n\n' +
+      'About "localhost": this app has no terminal, so there is no python -m http.server to type ' +
+      'and no :8000 to open. Anything I build runs inside this page. If you meant your PC, the repo ' +
+      'has server.js — but nothing needs installing to use me here.' };
   }
 
   let m;

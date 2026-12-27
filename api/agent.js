@@ -140,6 +140,9 @@ const SYSTEM = [
   '- Anything you can build, build. Do not hand back a link to a website or a search result as the answer.',
   '- Write the final answer plainly and briefly; it may be read aloud. No tool-call narration, no JSON.',
   '- If you cannot finish, say exactly what you tried and what is missing. Never invent success.',
+  '- This runs on a phone: never instruct the user to open a terminal, install Python/Node, run a local server or ' +
+  'visit localhost. Delivered pages run inside the app by themselves.',
+  '- Never scold, never say "Seriously?" or "I already told you". Answer again, better.',
 ].join('\n');
 
 /* ── the loop ──────────────────────────────────────────────────────────── */
