@@ -235,6 +235,41 @@ async function callModel(messages, opts) {
   return { error: lastError };
 }
 
+/* When the tool loop is refused (an account at $0 credits cannot make tool calls), a build
+   request would otherwise return no file at all. One plain completion — the same call the
+   working /api/chat route makes — can still write the file, and the phone runs it in the page. */
+const BUILDY = /\b(build|make me|create|write)\b[\s\S]{0,60}\b(file|page|app|site|website|html|script|program|game|calculator|tool|bot|form|timer|converter|tracker|dashboard)\b/i;
+
+function parseWrittenFile(text) {
+  const s = String(text || '');
+  const named = s.match(/FILENAME:\s*([A-Za-z0-9._\/-]+)/i);
+  const fenced = s.match(/```[a-zA-Z0-9]*\r?\n([\s\S]*?)```/) || s.match(/```([\s\S]*?)```/);
+  let body = fenced ? fenced[1] : '';
+  if (!body) {
+    const at = s.search(/FILENAME:/i);
+    body = at >= 0 ? s.slice(s.indexOf('\n', at) + 1) : '';
+  }
+  body = String(body).replace(/^\s*\n+/, '').trim();
+  if (body.length < 20) return null;
+  const isHtml = /<!doctype html|<html|<body|<div|<canvas|<svg|<script|<style|<input/i.test(body);
+  let name = named ? named[1].trim() : '';
+  if (!name) name = isHtml ? 'app.html' : /\bfunction\b|=>|const |let / .test(body) ? 'app.js' : 'app.html';
+  if (!/\.[A-Za-z0-9]{2,5}$/.test(name)) name += isHtml ? '.html' : '.txt';
+  return { path: name.replace(/^\/+/, ''), content: body };
+}
+
+async function writeFileDirect(askText, onStep) {
+  if (onStep) onStep({ label: 'writing the file' });
+  const wrap = await callModel([
+    { role: 'system', content: 'You write one complete, working file. Reply with the first line exactly ' +
+      '"FILENAME: name.ext", then the entire file inside a single fenced code block. No commentary, ' +
+      'no placeholders, no partial files. One self-contained file that works when opened.' },
+    { role: 'user', content: String(askText || '').slice(0, 1200) },
+  ], { tools: false, model: 'google/gemini-2.5-flash-lite' });
+  const said = wrap && wrap.message ? String(wrap.message.content || '') : '';
+  return parseWrittenFile(said);
+}
+
 async function runAgent(askText, history, live, onStep) {
   const files = new Map();
   const steps = [];
@@ -343,6 +378,18 @@ async function runAgent(askText, history, live, onStep) {
       ? 'Done — ' + [...files.keys()].join(', ') + '. Tap a file below to save or open it.'
       : 'I could not finish that one. ' + (steps.length ? 'I tried: ' + steps.map(s => s.label).join(', ') + '.' : '');
   }
+  // No file and nothing useful said: write it with one plain completion, then hand it to the phone.
+  if (!files.size && BUILDY.test(String(askText || ''))) {
+    try {
+      const one = await writeFileDirect(askText, onStep);
+      if (one) {
+        files.set(one.path, one.content);
+        steps.push({ label: 'wrote ' + one.path });
+        answer = 'Wrote ' + one.path + ' — it is on this page now. Tap run on the file card.';
+      }
+    } catch (e) {}
+  }
+
   if (leaked(answer)) {
     const kept = answer.split('\n').filter(l => !LEAK.test(l)).join('\n').trim();
     answer = kept.length > 12 ? kept : '';
