@@ -45,6 +45,7 @@ const ROUTES = {
   auto: [
     { p: 'openrouter', m: 'google/gemini-2.5-flash-lite' },
     { p: 'openrouter', m: 'x-ai/grok-4.3' },
+    { p: 'openrouter', m: 'google/gemini-2.5-flash-lite:online' },
     { p: 'google' },
     { p: 'grok' },
   ],
@@ -52,6 +53,18 @@ const ROUTES = {
   gemini: [{ p: 'openrouter', m: 'google/gemini-2.5-flash-lite' }, { p: 'google' }],
   grok: [{ p: 'openrouter', m: 'x-ai/grok-4.3' }, { p: 'grok' }],
 };
+
+// Time-sensitive wording means the plain model will refuse or go stale, so the
+// web-grounded variant is tried first. ":online" is OpenRouter's search plugin.
+const TIMEY = /\b(today|tonight|now|current(ly)?|latest|news|right now|this (week|month|year)|exchange rate|how much is|price of|score|who is the|still|as of)\b/i;
+function routesFor(route, text) {
+  const base = ROUTES[route] || ROUTES.auto;
+  if (!TIMEY.test(text)) return base;
+  return [
+    { p: 'openrouter', m: 'google/gemini-2.5-flash-lite:online' },
+    { p: 'openrouter', m: 'x-ai/grok-4.3' },
+  ].concat(base.filter(a => a.p !== 'openrouter'));
+}
 
 const MAX_MESSAGES = 24;
 const MAX_CHARS = 8000;
@@ -98,6 +111,96 @@ function cleanMessages(input) {
   return out.length ? out : null;
 }
 
+/* ── live facts, fetched server-side, no keys needed ───────────────────────
+   A model cannot know today's naira rate. So the app fetches it and hands it over. */
+async function jget(url, ms) {
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), ms || 6000);
+  try {
+    const r = await fetch(url, { signal: ctrl.signal, headers: { 'User-Agent': 'BeastAI/1.0' } });
+    if (!r.ok) return null;
+    return await r.json();
+  } catch { return null; } finally { clearTimeout(t); }
+}
+
+async function gatherLiveData(text) {
+  const facts = [];
+  const now = new Date();
+  let lagos = now.toUTCString();
+  try {
+    lagos = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Africa/Lagos', dateStyle: 'full', timeStyle: 'short',
+    }).format(now);
+  } catch {}
+  facts.push('Clock: ' + lagos + ' (Africa/Lagos, GMT+1). UTC now: ' + now.toISOString().slice(0, 16) + 'Z.');
+
+  const wantsFx = /\b(exchange rate|naira|usd|ngn|dollar|euro|pounds?|gbp|cedis?|convert|currency|rate)\b/i.test(text);
+  const wantsCrypto = /\b(bitcoin|btc|ethereum|eth|solana|usdt|doge|crypto)\b/i.test(text);
+  const wantsWeather = /\b(weather|rain|raining|temperature|hot|forecast|humid)\b/i.test(text);
+
+  const jobs = [];
+  if (wantsFx) jobs.push((async () => {
+    const d = await jget('https://open.er-api.com/v6/latest/USD');
+    if (!d || !d.rates) return;
+    const pick = ['NGN', 'EUR', 'GBP', 'GHS', 'ZAR', 'KES', 'CAD', 'CNY', 'AED'];
+    const rows = pick.filter(k => d.rates[k]).map(k => '1 USD = ' + Number(d.rates[k]).toLocaleString('en-US', { maximumFractionDigits: 2 }) + ' ' + k);
+    const ngn = d.rates.NGN;
+    if (ngn) rows.push('1 NGN = ' + (1 / ngn).toFixed(6) + ' USD');
+    facts.push('Live exchange rates (source open.er-api.com, updated ' + (d.time_last_update_utc || 'just now') + '): ' + rows.join('; ') + '.');
+  })());
+
+  if (wantsCrypto) jobs.push((async () => {
+    const ids = [];
+    if (/bitcoin|btc/i.test(text)) ids.push('bitcoin');
+    if (/ethereum|eth/i.test(text)) ids.push('ethereum');
+    if (/solana/i.test(text)) ids.push('solana');
+    if (/usdt|tether/i.test(text)) ids.push('tether');
+    if (!ids.length) ids.push('bitcoin', 'ethereum');
+    const d = await jget('https://api.coingecko.com/api/v3/simple/price?ids=' + ids.join(',') + '&vs_currencies=usd,ngn');
+    if (!d) return;
+    facts.push('Live crypto prices (coingecko, just now): ' + ids.map(id => {
+      const v = d[id] || {};
+      return id + ' = $' + (v.usd != null ? Number(v.usd).toLocaleString('en-US') : '?') +
+             (v.ngn != null ? ' / N' + Number(v.ngn).toLocaleString('en-US') : '');
+    }).join('; ') + '.');
+  })());
+
+  if (wantsWeather) {
+    let place = 'Port Harcourt';
+    const m = text.match(/\b(?:in|at|for)\s+([A-Z][a-zA-Z]+(?:\s+[A-Z][a-zA-Z]+)?)/);
+    if (m) place = m[1];
+    jobs.push((async () => {
+      const geo = await jget('https://geocoding-api.open-meteo.com/v1/search?count=1&name=' + encodeURIComponent(place));
+      const hit = geo && geo.results && geo.results[0];
+      if (!hit) { facts.push('Weather: could not locate "' + place + '".'); return; }
+      const w = await jget('https://api.open-meteo.com/v1/forecast?latitude=' + hit.latitude + '&longitude=' + hit.longitude +
+        '&current=temperature_2m,relative_humidity_2m,precipitation,weather_code,wind_speed_10m&timezone=auto');
+      const c = w && w.current;
+      if (!c) return;
+      const codes = { 0: 'clear sky', 1: 'mainly clear', 2: 'partly cloudy', 3: 'overcast', 45: 'fog', 51: 'light drizzle',
+        61: 'light rain', 63: 'rain', 65: 'heavy rain', 80: 'rain showers', 95: 'thunderstorm' };
+      facts.push('Weather right now in ' + hit.name + ', ' + (hit.country || '') + ': ' + c.temperature_2m + '°C, ' +
+        (codes[c.weather_code] || 'code ' + c.weather_code) + ', humidity ' + c.relative_humidity_2m + '%, wind ' +
+        c.wind_speed_10m + ' km/h, rain now ' + c.precipitation + ' mm (open-meteo, measured ' + c.time + ').');
+    })());
+  }
+
+  await Promise.all(jobs);
+  return facts;
+}
+
+function composerPrompt(live, hasLiveNumbers) {
+  const head = [
+    'You are Beast AI, a direct, warm assistant running on the user\'s Android phone.',
+    'Your answers are read aloud, so write plain short sentences. No headings. No bullet spam unless asked.',
+    'Never invent a number. If a fact is in LIVE DATA below, use it exactly and mention when it was updated.',
+  ];
+  if (hasLiveNumbers) head.push('LIVE DATA is present: it is fresher than anything you were trained on. ' +
+    'Give the figure straight away in the first sentence. Do NOT reply that you cannot access real-time ' +
+    'information — it is right here in front of you.');
+  return head.join(' ') + (live && live.length ? '\n\nLIVE DATA:\n' + live.join('\n') : '');
+}
+
 module.exports = async function handler(req, res) {
   res.setHeader('Cache-Control', 'no-store');
   if (req.method !== 'POST') {
@@ -134,8 +237,19 @@ module.exports = async function handler(req, res) {
   const wantsVision = messages.some(m => Array.isArray(m.content) &&
     m.content.some(p => p.type === 'image_url'));
 
+  // plain text of the latest user turn, for the live-data lookups
+  const lastUser = [...messages].reverse().find(m => m.role === 'user');
+  const askText = !lastUser ? '' : (typeof lastUser.content === 'string'
+    ? lastUser.content
+    : (lastUser.content || []).filter(p => p.type === 'text').map(p => p.text).join(' '));
+
+  const live = askText ? await gatherLiveData(askText) : [];
+  const hasNumbers = live.some(l => /exchange rates|crypto prices|Weather right now/.test(l));
+  const systemNote = { role: 'system', content: composerPrompt(live, hasNumbers) };
+  const outbound = [systemNote].concat(messages);
+
   const problems = [];
-  for (const attempt of ROUTES[route]) {
+  for (const attempt of routesFor(route, askText)) {
     const prov = PROVIDERS[attempt.p];
     const key = prov.key();
     if (!key) { problems.push(`${prov.label}: no key configured`); continue; }
@@ -150,10 +264,10 @@ module.exports = async function handler(req, res) {
         ),
         body: JSON.stringify({
           model,
-          messages,
+          messages: outbound,
           stream,
-          temperature: 0.6,
-          max_tokens: 1200,
+          temperature: 0.4,
+          max_tokens: 1600,
         }),
       });
     } catch (e) {

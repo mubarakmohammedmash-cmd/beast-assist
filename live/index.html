@@ -421,6 +421,15 @@ function md(text) {
   return s;
 }
 
+function prettyModel(m) {
+  if (!m) return '';
+  const online = /:online/i.test(m);
+  let name = m.replace(/:online/i, '').split('/').pop()
+    .replace(/-/g, ' ').replace(/\b\w/g, c => c.toUpperCase())
+    .replace(/Flash Lite/, 'Flash Lite').replace(/^Gemini /, 'Gemini ').replace(/^Grok /, 'Grok ');
+  return name + (online ? ' · live web' : '');
+}
+
 function render() {
   const box = $('#thread');
   if (!chat.length) {
@@ -445,7 +454,7 @@ function render() {
     });
     if (m.url) acts += '<a href="' + esc(m.url) + '"' + (/^(tel:|sms:|mailto:)/i.test(m.url) ? '' : ' target="_blank" rel="noopener"') + '>' +
                        esc(m.urlLabel || m.url) + '</a>';
-    const tag = m.local ? '<div class="tag">on this phone · no network used</div>' : (m.model ? '<div class="tag">' + esc(m.model) + '</div>' : '');
+    const tag = m.local ? '<div class="tag">on this phone · no network used</div>' : (m.model ? '<div class="tag">' + esc(prettyModel(m.model)) + '</div>' : '');
     return '<div class="msg ' + (me ? 'me' : 'ai') + '"><div class="bubble">' + body + img +
            (acts ? '<div class="acts">' + acts + '</div>' : '') + tag + '</div></div>';
   }).join('');
@@ -466,7 +475,7 @@ function bump(i) {                       // update one bubble without rebuilding
   const m = chat[i];
   const bubble = el.querySelector('.bubble');
   bubble.innerHTML = (m.pending && !m.content ? '<span class="dots"></span>' : md(m.content)) +
-                     (m.model ? '<div class="tag">' + esc(m.model) + '</div>' : '');
+                     (m.model ? '<div class="tag">' + esc(prettyModel(m.model)) + '</div>' : '');
   const sc = $('#scroll'); sc.scrollTop = sc.scrollHeight;
 }
 function push(m) { chat.push(m); saveChat(); render(); return chat.length - 1; }
