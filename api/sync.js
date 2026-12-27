@@ -56,8 +56,12 @@ const SCHEMA =
   'CREATE TABLE IF NOT EXISTS vault (' +
   'k TEXT PRIMARY KEY, memory TEXT, chat TEXT, state TEXT, apps TEXT, updated INTEGER)';
 
-function ok(j, n) {
-  return j && j[n] && j[n].type === 'ok';
+// each pipeline result looks like {"type":"ok","response":{...}} or {"type":"error",...}
+function failed(result) {
+  if (!result) return 'empty result';
+  if (result.type === 'error') return (result.error && (result.error.message || result.error.code)) || 'sql error';
+  if (result.type !== 'ok') return 'unexpected reply: ' + result.type;
+  return '';
 }
 
 module.exports = async function handler(req, res) {
@@ -94,13 +98,17 @@ module.exports = async function handler(req, res) {
   const op = body.op === 'push' ? 'push' : 'pull';
 
   try {
-    await sql([{ sql: SCHEMA }]);
+    const made = await sql([{ sql: SCHEMA }]);
+    const schemaBad = failed(made[0]);
+    if (schemaBad) return json(502, { error: 'could not prepare table: ' + schemaBad });
 
     if (op === 'pull') {
       const out = await sql([{
         sql: 'SELECT memory, chat, state, apps, updated FROM vault WHERE k = ?1',
         args: [key],
       }]);
+      const pullBad = failed(out[0]);
+      if (pullBad) return json(502, { error: 'read rejected: ' + pullBad });
       const row = rowsOf(out[0])[0];
       const parse = t => { try { return JSON.parse(t || 'null'); } catch { return null; } };
       return json(200, {
@@ -128,10 +136,8 @@ module.exports = async function handler(req, res) {
            'state=excluded.state, apps=excluded.apps, updated=excluded.updated',
       args: [key, memory, chat, state, apps, String(updated)],
     }]);
-    if (!ok(out[0], 'index')) {
-      const problem = out[0] && out[0].type === 'error' ? JSON.stringify(out[0]).slice(0, 240) : 'unknown';
-      return json(502, { error: 'write rejected: ' + problem });
-    }
+    const bad = failed(out[0]);
+    if (bad) return json(502, { error: 'write rejected: ' + bad, raw: JSON.stringify(out[0] || {}).slice(0, 300) });
     return json(200, { cloud: true, saved: updated, bytes: (memory || '').length + (chat || '').length });
   } catch (e) {
     const msg = String(e.message || e).slice(0, 300);
