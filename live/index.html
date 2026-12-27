@@ -134,9 +134,10 @@
   <div class="card">
     <h2>Apps (Android)</h2>
     <div class="hint" style="margin-top:0">
-      Chrome will not tell a page which apps you have installed, so I cannot discover them
-      from here. Name a package and I can still launch it with an Android intent.
-      One per line: <code>dream league soccer = com.firsttouchgames.dls7</code>
+      Chrome blocks a web page from listing your apps \u2014 that is a browser rule, not me being
+      lazy. So tell me once: paste <code>name = package</code> lines, or paste your phone's
+      whole app list (<code>pm list packages</code>) and I will read the names out of it.
+      I already know about 55 common apps, Dream League Soccer included.
     </div>
     <textarea id="appbox" spellcheck="false" rows="3"
       style="width:100%;margin-top:10px;background:#0e141b;color:var(--txt);border:1px solid var(--line);
@@ -484,10 +485,19 @@ $('#vtest').onclick = testVoice;
 function parseApps(txt) {
   const out = {};
   String(txt || '').split('\n').forEach(line => {
-    const parts = line.split('=');
-    if (parts.length !== 2) return;
-    const k = parts[0].trim().toLowerCase(), v = parts[1].trim();
-    if (k && /^[a-z][\w]*\.[\w.]+$/i.test(v)) out[k] = v;
+    let t = line.trim();
+    if (!t) return;
+    t = t.replace(/^package:/i, '');                       // straight from `pm list packages`
+    const parts = t.split('=');
+    if (parts.length === 2) {
+      const k = parts[0].trim().toLowerCase(), v = parts[1].trim();
+      if (k && /^[a-z][\w]*\.[\w.]+$/i.test(v)) out[k] = v;
+      return;
+    }
+    if (/^[a-z][\w]*(\.[\w]+)+$/i.test(t)) {               // a bare package name
+      const name = t.split('.').pop().replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[_-]+/g, ' ').trim().toLowerCase();
+      if (name.length > 2) out[name] = t;
+    }
   });
   return out;
 }
@@ -585,6 +595,40 @@ const BUILTIN_APPS = {
   'phone': 'com.google.android.dialer',
   'messages': 'com.google.android.apps.messaging',
   'camera': 'com.google.android.GoogleCamera',
+  // more of what people actually have, so it stops asking about common things
+  'dream league soccer 2026': 'com.firsttouchgames.dls7',
+  'dls 26': 'com.firsttouchgames.dls7',
+  'dls 25': 'com.firsttouchgames.dls7',
+  'facebook lite': 'com.facebook.lite',
+  'whatsapp business': 'com.whatsapp.w4b',
+  'snapchat': 'com.snapchat.android',
+  'linkedin': 'com.linkedin.android',
+  'reddit': 'com.reddit.frontpage',
+  'threads': 'com.instagram.barcelona',
+  'capcut': 'com.lemon.lvoverseas',
+  'canva': 'com.canva.editor',
+  'boomplay': 'com.boomplay',
+  'audiomack': 'com.audiomack.music',
+  'opay': 'team.opay.pay',
+  'palmpay': 'com.transsnet.palmpay',
+  'moniepoint': 'com.moniepoint.pos',
+  'kuda': 'com.kudabank.app',
+  'gtworld': 'com.gtbank.gtworldv1',
+  'firstmonie': 'com.firstbank.firstmonie',
+  'uber': 'com.ubercab',
+  'bolt': 'ee.mtakso.client',
+  'swift': 'com.is.sftpay',
+  'showmax': 'com.showmax.app',
+  'dstv now': 'com.dstv.androidapp',
+  'vscode': 'com.microsoft.vscode',
+  'notion': 'notion.id',
+  'chatgpt': 'com.openai.chatgpt',
+  'gemini': 'com.google.android.apps.bard',
+  'files': 'com.google.android.documentsui',
+  'gallery': 'com.google.android.apps.photos',
+  'photos': 'com.google.android.apps.photos',
+  'clock': 'com.google.android.deskclock',
+  'recorder': 'com.google.android.apps.recorder',
 };
 function taughtApps() { try { return JSON.parse(localStorage.getItem('beast.apps') || '{}'); } catch (e) { return {}; } }
 function allApps() { return Object.assign({}, BUILTIN_APPS, taughtApps()); }
@@ -603,7 +647,45 @@ function intentUrl(pkg) {
          'category=android.intent.category.LAUNCHER;package=' + pkg + ';' +
          'launchFlags=0x10000000;end';
 }
-function playUrl(pkg) { return 'https://play.google.com/store/apps/details?id=' + pkg; }
+/* Android's own alarm + timer intents. These are the same intents the Clock app
+   listens for, so the phone sets a real alarm, not a reminder sitting in this page. */
+function intentAlarm(hour, minute, label) {
+  return 'intent://#Intent;action=android.intent.action.SET_ALARM' +
+         ';i.android.intent.extra.alarm.HOUR=' + hour +
+         ';i.android.intent.extra.alarm.MINUTES=' + minute +
+         ';s.android.intent.extra.alarm.MESSAGE=' + encodeURIComponent(label || 'Beast Assist') +
+         ';b.android.intent.extra.alarm.SKIP_UI=true;end';
+}
+function intentTimer(seconds, label) {
+  return 'intent://#Intent;action=android.intent.action.SET_TIMER' +
+         ';i.android.intent.extra.alarm.LENGTH=' + Math.max(1, Math.round(seconds)) +
+         ';s.android.intent.extra.alarm.MESSAGE=' + encodeURIComponent(label || 'Timer') +
+         ';b.android.intent.extra.alarm.SKIP_UI=true;end';
+}
+
+/* Calendar: a web page cannot write to your calendar app. What it can do is hand
+   you a standard .ics file, which Android opens straight into your calendar. */
+function icsFor(title, when, minutes) {
+  const pad = n => String(n).padStart(2, '0');
+  const z = d => d.getUTCFullYear() + pad(d.getUTCMonth() + 1) + pad(d.getUTCDate()) + 'T' +
+                 pad(d.getUTCHours()) + pad(d.getUTCMinutes()) + '00Z';
+  const end = new Date(when.getTime() + (minutes || 60) * 60000);
+  return ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Beast Assist//EN', 'CALSCALE:GREGORIAN',
+          'BEGIN:VEVENT', 'UID:' + Date.now() + '@beast-assist', 'DTSTAMP:' + z(new Date()),
+          'DTSTART:' + z(when), 'DTEND:' + z(end), 'SUMMARY:' + String(title).replace(/[,;]/g, ' '),
+          'BEGIN:VALARM', 'TRIGGER:-PT10M', 'ACTION:DISPLAY', 'DESCRIPTION:' + title, 'END:VALARM',
+          'END:VEVENT', 'END:VCALENDAR'].join('\r\n');
+}
+function downloadFile(name, text, type) {
+  try {
+    const blob = new Blob([text], { type: type || 'text/calendar' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = name;
+    document.body.appendChild(a); a.click();
+    setTimeout(() => { try { URL.revokeObjectURL(a.href); } catch (e) {} a.remove(); }, 5000);
+    return true;
+  } catch (e) { return false; }
+}
 
 function resolveOpen(spoken) {
   let key = (spoken || '').trim().replace(/\.$/, '').toLowerCase();
@@ -662,33 +744,29 @@ function runText(text) {
       const label = it.app.replace(/^(my|the|app)\s+/i, '');
       if (isAndroid()) {
         try { window.location.href = intentUrl(t.pkg); } catch (e) {}
-        return { ok: true, message: 'Opening ' + label + '. If it did not come up, tap Open ' + label +
-                                    ' below — Chrome will not start an app without a real tap.',
+        return { ok: true, message: 'Opening ' + label + ' \u2014 tap it if it did not come up.',
                  launch: { pkg: t.pkg, label: label } };
       }
-      const p = playUrl(t.pkg);
-      window.open(p, '_blank', 'noopener');
-      return { ok: true, message: 'Launching another app only works on the phone (Android). ' +
-                                  'Here is ' + t.pkg + ' instead.', url: p };
+      return { ok: false, message: 'Launching installed apps only works on the phone (Android). ' +
+                                   'This machine cannot open ' + t.pkg + '.', noStore: true };
     }
     if (t.url) { window.open(t.url, '_blank', 'noopener'); return { ok: true, message: 'Open ' + t.url, url: t.url }; }
-    const q = 'https://play.google.com/store/search?q=' + encodeURIComponent(t.search) + '&c=apps';
     return { ok: false,
-             message: 'I cannot see your installed apps from a web page; Chrome blocks that. '
-                      + 'So rather than pretend, I will say it: I do not know whether ' + t.search
-                      + ' is on your phone. Add its package under "Apps (Android)" and I will launch it.',
-             url: q };
+             message: 'No package known for "' + t.search + '". Add one line under "Apps (Android)": '
+                      + t.search + ' = com.example.app \u2014 then I launch it every time.' };
   }
 
   if (it && it.intent === 'call') {
     const num = (it.target || '').replace(/[^\d+]/g, '');
-    return { ok: true, message: 'Dial ' + (num || it.target), url: 'tel:' + (num || '') };
+    return { ok: true, message: 'Dial ' + (num || it.target), url: 'tel:' + (num || ''),
+             urlLabel: 'Dial ' + (num || it.target) + ' \u25B8' };
   }
 
   if (it && it.intent === 'sms') {
     const num = (it.target || '').replace(/[^\d+]/g, '');
     const body = it.message ? '?body=' + encodeURIComponent(it.message) : '';
-    return { ok: true, message: 'Message ' + (it.target || '') + (it.message ? ': ' + it.message : ''), url: 'sms:' + num + body };
+    return { ok: true, message: 'Message ' + (it.target || '') + (it.message ? ': ' + it.message : ''),
+             url: 'sms:' + num + body, urlLabel: 'Open it in Messages \u25B8' };
   }
 
   if (it && it.intent === 'email') {
@@ -697,23 +775,44 @@ function runText(text) {
     const item = { id: Date.now(), to: addr, subject: subj, body: text, at: Eng.humanize(now) };
     S.outbox.push(item); save(); renderSide();
     const link = 'mailto:' + addr + '?subject=' + encodeURIComponent(subj || 'Beast Assist') + '&body=' + encodeURIComponent(text);
-    return { ok: true, message: addr ? 'Email queued to ' + addr + ' — open in your mail app' : 'Email queued (no address found) — open in your mail app', url: link };
+    return { ok: true, message: addr ? 'Email queued to ' + addr : 'Email queued (no address found)',
+             url: link, urlLabel: 'Open it in my mail app \u25B8' };
   }
 
   if (it && (it.intent === 'reminder' || it.intent === 'calendar' || it.intent === 'alarm')) {
     const raw = it.intent === 'reminder' ? it.title : it.intent === 'alarm' ? ('Alarm ' + it.label) : it.title;
     const p = Eng.parseWhen(text, now);
-    if (!p.when) return { ok: false, message: 'When? Try "…in 20 minutes", "at 9pm" or "on tuesday at 11am".' };
-    const title = Eng.tidyTitle(Eng.stripTime(raw, p.spans), it.intent);
+    if (!p.when) return { ok: false, message: 'When? Try "\u2026in 20 minutes", "at 9pm" or "on tuesday at 11am".' };
+    const title = Eng.tidyTitle(Eng.stripTime(raw, p.spans), it.intent) || (it.intent === 'alarm' ? 'Alarm' : 'Reminder');
     const r = addReminder(title, p.when, it.intent);
-    return { ok: true, message: (it.intent === 'alarm' ? 'Alarm set for ' : 'Reminder set for ') + r.human + ': ' + r.title, reminder: r };
+    const out = { ok: true, reminder: r };
+
+    if (it.intent === 'alarm') {
+      out.message = 'Alarm ' + r.human + ': ' + r.title + '. Kept here too.';
+      if (isAndroid()) out.actions = [{ label: 'Put it in my Clock app \u25B8',
+        href: intentAlarm(p.when.getHours(), p.when.getMinutes(), r.title) }];
+    } else if (it.intent === 'calendar') {
+      out.message = 'Event ' + r.human + ': ' + r.title;
+      out.actions = [{ label: 'Add it to my calendar (.ics)', run: () => {
+        const ok = downloadFile(title.replace(/[^\w-]+/g, '-') + '.ics', icsFor(r.title, p.when, 60));
+        addRow(ok ? { ok: true, message: 'Sent ' + title + '.ics to your downloads \u2014 open it and your calendar takes it.' }
+                  : { ok: false, message: 'This browser refused the download. The event is still in my list below.' });
+      } }];
+    } else {
+      out.message = 'Reminder set for ' + r.human + ': ' + r.title;
+    }
+    return out;
   }
 
   if (it && it.intent === 'timer') {
     const p = Eng.parseWhen(text, now);
     if (!p.when) return { ok: false, message: 'How long? Try "timer for 45 minutes".' };
     const r = addReminder('Timer', p.when, 'timer');
-    return { ok: true, message: 'Timer set for ' + r.human, reminder: r };
+    const off = Math.round((p.when - now) / 1000);
+    const out = { ok: true, message: 'Timer for ' + Math.round(off / 60) + ' min. Kept here too.', reminder: r };
+    if (isAndroid() && off > 0)
+      out.actions = [{ label: 'Start it in my Clock app \u25B8', href: intentTimer(off, 'Beast Assist timer') }];
+    return out;
   }
 
   if (it && it.intent === 'note') {
@@ -734,11 +833,23 @@ function addRow(r) {
   const div = document.createElement('div');
   div.className = 'row';
   const fail = !r.ok;
-  div.innerHTML = '<div class="ico ' + (fail ? 'bad' : 'ok') + '">' + (fail ? '!' : '✓') + '</div>' +
-    '<div class="body"><div>' + esc(r.message) + '</div>' +
-    (r.launch ? '<div class="when"><a href="' + esc(intentUrl(r.launch.pkg)) + '">Open ' + esc(r.launch.label) + ' \u25B8</a></div>' : '') +
-    (r.url ? '<div class="when"><a href="' + esc(r.url) + '" target="_blank" rel="noopener">' + esc(r.url) + '</a></div>' : '') +
-    '</div>';
+  div.innerHTML = '<div class="ico ' + (fail ? 'bad' : 'ok') + '">' + (fail ? '!' : '\u2713') + '</div>' +
+    '<div class="body"><div>' + esc(r.message) + '</div></div>';
+  const body = div.querySelector('.body');
+  const acts = [];
+  if (r.launch) acts.push({ label: 'Open ' + r.launch.label + ' \u25B8', href: intentUrl(r.launch.pkg) });
+  (r.actions || []).forEach(a => acts.push(a));
+  if (r.url) acts.push({ label: r.urlLabel || r.url, href: r.url,
+                         blank: !/^(tel:|sms:|mailto:)/i.test(r.url) });
+  acts.forEach(a => {
+    const line = document.createElement('div'); line.className = 'when';
+    const link = document.createElement('a');
+    link.textContent = a.label;
+    link.href = a.href || '#';
+    if (a.blank) { link.target = '_blank'; link.rel = 'noopener'; }
+    if (a.run) link.onclick = ev => { ev.preventDefault(); a.run(); };
+    line.appendChild(link); body.appendChild(line);
+  });
   if (!r._user) {
     const spk = document.createElement('button');
     spk.className = 'spk'; spk.textContent = '🔊'; spk.title = 'say it again';
