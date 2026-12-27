@@ -134,7 +134,10 @@ const SYSTEM = [
   '- Read what a tool returns before deciding the next step. If a tool fails, try a different approach instead of repeating it.',
   '- Two calls of the same tool is enough. After that, write the answer with what you have.',
   '- You get four tool steps in total. Spend them and then answer.',
-  '- When you deliver files, say in one line what each file is and how to open it.',
+  '- When you deliver files, say in one line what each file is. It runs inside the app: the phone ' +
+  'mounts the page or script straight on screen, so never tell the user to open a website, follow a ' +
+  'link, or search the web for what you have just built.',
+  '- Anything you can build, build. Do not hand back a link to a website or a search result as the answer.',
   '- Write the final answer plainly and briefly; it may be read aloud. No tool-call narration, no JSON.',
   '- If you cannot finish, say exactly what you tried and what is missing. Never invent success.',
 ].join('\n');

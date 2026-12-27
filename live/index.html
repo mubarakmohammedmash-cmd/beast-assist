@@ -51,6 +51,23 @@
   .filecard i{color:var(--dim);font-style:normal;font-size:11px}
   .filecard button{background:transparent;border:1px solid var(--line);color:var(--acc);border-radius:7px;
                    font:inherit;font-size:11px;padding:4px 8px;cursor:pointer}
+  .filecard button.run{border-color:#2b567a;background:#0f2233;color:#8ecbff}
+  /* the runner: a built page runs right here, in the app, no link and no website */
+  .runbox{margin-top:10px;border:1px solid var(--line);border-radius:12px;overflow:hidden;background:#0a1118}
+  .runbox .runbar{display:flex;align-items:center;gap:8px;padding:6px 9px;border-bottom:1px solid var(--line);
+                  font-size:11px;color:var(--dim)}
+  .runbox .runbar b{color:var(--txt);font-weight:600;font-size:11.5px;flex:1;overflow:hidden;
+                    text-overflow:ellipsis;white-space:nowrap}
+  .runbox .runbar button{background:transparent;border:1px solid var(--line);color:var(--acc);
+                         border-radius:6px;font:inherit;font-size:10.5px;padding:3px 7px}
+  .runbox iframe{width:100%;height:300px;border:0;background:#fff;display:block}
+  .stage{position:fixed;inset:0;z-index:40;background:#0b1016;display:flex;flex-direction:column}
+  .stage .stbar{display:flex;align-items:center;gap:8px;padding:9px 12px;border-bottom:1px solid var(--line);
+                background:#0f1620}
+  .stage .stbar b{flex:1;color:var(--txt);font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .stage .stbar button{background:transparent;border:1px solid var(--line);color:var(--txt);border-radius:8px;
+                       font:inherit;font-size:12px;padding:5px 9px}
+  .stage iframe{flex:1;width:100%;border:0;background:#fff}
   .tag{font-size:11px;color:var(--dim);margin-top:6px}
   .acts{margin-top:8px;display:flex;flex-wrap:wrap;gap:8px}
   .acts a{display:inline-block;font-size:13px;color:var(--acc);border:1px solid var(--line);border-radius:999px;padding:6px 11px;text-decoration:none}
@@ -120,6 +137,16 @@
 </header>
 
 <div class="chatbar"><b id="ctitle">New chat</b><span id="cmeta"></span></div>
+
+<div class="stage" id="stage" style="display:none">
+  <div class="stbar">
+    <b id="stname">preview</b>
+    <button id="streload" title="Run it again">⟳</button>
+    <button id="stfull" title="Open bigger">⤢</button>
+    <button id="stclose" title="Close">✕</button>
+  </div>
+  <iframe id="stframe" title="Your app, running here"></iframe>
+</div>
 
 <div class="drawerwrap" id="drawer" style="display:none">
   <div class="drawer">
@@ -480,6 +507,103 @@ function renameThread(id) {
   t.title = String(name).trim().slice(0, 60) || 'New chat';
   saveThreads(); paintTitle(); paintDrawer();
 }
+/* ── run it here ──────────────────────────────────────────────────────────
+   When the agent hands over a page or a script, it runs inside this app:
+   the files are bundled into blob URLs and mounted in a frame on the page.
+   No link, no search, no leaving Beast AI. */
+const MIME = { html: 'text/html', htm: 'text/html', css: 'text/css', js: 'text/javascript',
+  mjs: 'text/javascript', json: 'application/json', svg: 'image/svg+xml', md: 'text/plain',
+  txt: 'text/plain', py: 'text/plain' };
+const runnable = f => /[.](html?|js|mjs)$/i.test(f.path || '');
+const mimeOf = f => MIME[(String(f.path).split('.').pop() || '').toLowerCase()] || 'text/plain';
+
+function wireStage() {
+  const st = $('#stage');
+  if (!st) return;
+  $('#stclose').onclick = closeStage;
+  $('#streload').onclick = () => { const fr = $('#stframe'); fr.srcdoc = ''; setTimeout(() => { fr.srcdoc = stageHtml; }, 60); };
+  $('#stfull').onclick = () => {
+    if (!stageHtml) return;
+    try {
+      const url = URL.createObjectURL(new Blob([stageHtml], { type: 'text/html' }));
+      window.open(url, '_blank');
+    } catch (e) { addRowHint('Browser blocked the new tab — use the full screen view here.'); }
+  };
+}
+wireStage();
+
+/* Bundle everything into ONE html string, inlined. That way the frame can run with a
+   sandbox and no allow-same-origin: a generated page can never touch your memory, your chat
+   or your vault key, even if it misbehaves. */
+function inlineBundle(files, htmlFile) {
+  let body = htmlFile.content || '';
+  const escName = n => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  files.forEach(f => {
+    if (f === htmlFile || !f.content) return;
+    const name = f.path.split('/').pop();
+    const n = escName(name);
+    if (/[.]css$/i.test(name)) {
+      body = body.replace(new RegExp('<link[^>]*href=["\'][^"\']*' + n + '["\'][^>]*>', 'gi'),
+        () => '<style>' + String(f.content).replace(/<\/style/gi, '<\\/style') + '</style>');
+    }
+    if (/[.](js|mjs)$/i.test(name)) {
+      body = body.replace(new RegExp('<script[^>]*src=["\'][^"\']*' + n + '["\'][^>]*>\\s*<\\/script>', 'gi'),
+        () => '<script>' + String(f.content).replace(/<\/script/gi, '<\\/script') + '<\/script>');
+    }
+  });
+  return body;
+}
+
+function runnerPage(files) {
+  const html = files.find(f => /[.]html?$/i.test(f.path));
+  if (html) return { html: inlineBundle(files, html), label: html.path };
+  const js = files.find(f => /[.](js|mjs)$/i.test(f.path));
+  if (js) {
+    const page = '<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">' +
+      '<style>body{font:14px/1.5 ui-monospace,monospace;margin:0;padding:12px;background:#0b1016;color:#dbe6f1}' +
+      'h4{margin:0 0 8px;color:#2f9bff;font:600 12px system-ui}pre{white-space:pre-wrap;margin:0 0 8px}</style>' +
+      '<h4>output of ' + esc(js.path) + '</h4><pre id="out"></pre>' +
+      '<script>const o=document.getElementById("out");const p=(...a)=>{o.textContent+=a.map(x=>typeof x==="object"?JSON.stringify(x):String(x)).join(" ")+"\\n"};' +
+      'console.log=p;console.error=p;window.onerror=(m)=>{p("ERROR: "+m)};<\/script>' +
+      '<script>' + String(js.content || '').replace(/<\/script/gi, '<\\/script') + '<\/script>';
+    return { html: page, label: js.path };
+  }
+  return null;
+}
+
+let stageHtml = '';
+
+function runHere(i, j) {
+  const m = chat[i];
+  const f = ((m || {}).files || [])[j];
+  if (!m || !f) return;
+  const bundle = m.files.filter(x => (x.content || '').length);
+  const page = runnerPage(bundle.length ? bundle : [f]);
+  if (!page) { addRowHint('That file is not a page or a script, so there is nothing to run.'); return; }
+  chat[i].ran = { html: page.html, label: page.label };
+  m.runningOpen = true;
+  render();
+  addRowHint('Running ' + page.label + ' inside Beast AI — tap ⤢ for full screen.');
+}
+
+function mountFrames(root) {
+  (root || document).querySelectorAll('iframe[data-srcdoc]').forEach(fr => {
+    const i = fr.dataset.srcdoc;
+    const m = chat[+i];
+    if (m && m.ran) fr.srcdoc = m.ran.html;
+  });
+}
+
+function openStage(html, label) {
+  const st = $('#stage'), fr = $('#stframe');
+  if (!st || !fr) return;
+  stageHtml = html || '';
+  fr.srcdoc = stageHtml;
+  $('#stname').textContent = label || 'preview';
+  st.style.display = 'flex';
+}
+function closeStage() { const st = $('#stage'); if (!st) return; st.style.display = 'none'; $('#stframe').srcdoc = ''; }
+
 function timeAgo(ms) {
   const s = Math.max(1, Math.round((Date.now() - (ms || 0)) / 1000));
   if (s < 60) return 'just now';
@@ -920,11 +1044,35 @@ function render() {
     const fileCards = (m.files || []).map((f, j) =>
       '<div class="filecard"><b>' + esc(f.path) + '</b><i>' + Math.round((f.content || '').length / 102.4) / 10 + ' KB</i>' +
       '<button data-save="' + i + ':' + j + '">save</button>' +
-      (/[.](html?|txt|md|json|css|js|svg)$/i.test(f.path) ? '<button data-open="' + i + ':' + j + '">open</button>' : '') +
-      '</div>').join('');
+      (runnable(f) && (f.content || '') ? '<button class="run" data-run="' + i + ':' + j + '">▶ run here</button>' : '') +
+      '</div>').join('') +
+      (m.ran && m.runningOpen
+        ? '<div class="runbox"><div class="runbar"><b>' + esc(m.ran.label) + '</b>' +
+          '<button data-stage="' + i + '">⤢ full</button>' +
+          '<button data-stoprun="' + i + '">✕</button></div>' +
+          '<iframe data-srcdoc="' + i + '" sandbox="allow-scripts allow-forms allow-modals allow-popups" ' +
+          'title="running here"></iframe></div>'
+        : '');
     return '<div class="msg ' + (me ? 'me' : 'ai') + '"><div class="bubble">' + body + img + stepRow + fileCards +
            (acts ? '<div class="acts">' + acts + '</div>' : '') + tag + ops + '</div></div>';
   }).join('');
+  box.querySelectorAll('[data-run]').forEach(b => {
+    b.onclick = ev => {
+      ev.preventDefault();
+      const [i, j] = b.dataset.run.split(':').map(Number);
+      runHere(i, j);
+    };
+  });
+  box.querySelectorAll('[data-stage]').forEach(b => {
+    b.onclick = ev => {
+      ev.preventDefault();
+      const m = chat[+b.dataset.stage];
+      if (m && m.ran) openStage(m.ran.html, m.ran.label);
+    };
+  });
+  box.querySelectorAll('[data-stoprun]').forEach(b => {
+    b.onclick = ev => { ev.preventDefault(); chat[+b.dataset.stoprun].runningOpen = false; render(); };
+  });
   box.querySelectorAll('[data-save]').forEach(b => {
     b.onclick = ev => {
       ev.preventDefault();
@@ -1000,6 +1148,7 @@ function render() {
     };
   });
   paintTitle();
+  mountFrames(box);
   const sc = $('#scroll');
   sc.scrollTop = sc.scrollHeight;
 }
@@ -1161,6 +1310,20 @@ function runLocal(text) {
     return { message: 'Not listening.' };
   }
   if (/^(\/new|new chat|clear chat)$/i.test(low)) { startNewChat(); return { message: 'New chat.' }; }
+
+  // "localhost", "run it", "preview" — run the last thing I built, right here in the app
+  if (/^(?:(?:run|open|start|serve|preview)\s+)?(?:it|that|this|the\s+(?:app|page|site|server))?$|^(?:localhost|127\.0\.0\.1)(?::\d+)?$|^(?:run|open|start|preview)\b.*(?:it|that|app|page|site)/i.test(low)) {
+    const built = [...chat].reverse().find(m => (m.files || []).some(f => runnable(f) && (f.content || '')));
+    if (!built) {
+      return { message: 'Nothing is built yet in this chat. Ask me for a page — "build me a calculator" — ' +
+        'then say "run it" and it opens here, inside Beast AI. No link, no website.' };
+    }
+    const j = built.files.findIndex(f => runnable(f) && f.content);
+    const idx = chat.indexOf(built);
+    chat[idx] = built;
+    runHere(idx, j);
+    return { message: 'Running ' + built.files[j].path + ' here — it is on this page now.' };
+  }
 
   let m;
   if ((m = t.match(/^remember (?:that )?(.+)$/i))) {
@@ -1424,8 +1587,13 @@ async function send() {
     chat[idx].pending = false;
     chat[idx].content = (chat[idx].content || full || '').trim() || 'I got nothing back from the model.';
     chat[idx].model = model;
-    if (files.length) chat[idx].files = files;
+    if (files.length) {
+      chat[idx].files = files;
+      const firstRunnable = files.findIndex(f => runnable(f) && (f.content || ''));
+      if (firstRunnable >= 0) { chat[idx].files = files; chat[idx].runningOpen = true; chat[idx].ran = null; }
+    }
     saveChat(); render();
+    if (files.some(f => runnable(f))) setTimeout(() => runHere(idx, files.findIndex(f => runnable(f) && f.content)), 60);
     speak(chat[idx].content);
     learnQuietly();
   } catch (e) {
