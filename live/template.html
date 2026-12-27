@@ -130,6 +130,7 @@ function saveChat() {
     });
     localStorage.setItem(CHAT_KEY, JSON.stringify(trimmed));
   } catch (e) {}
+  cloudPush('chat');
 }
 
 /* ── long-term memory: kept on this device, sent with every question ────── */
@@ -139,6 +140,7 @@ try { memory = JSON.parse(localStorage.getItem(MEM_KEY) || '[]') || []; } catch 
 function saveMemory() {
   try { localStorage.setItem(MEM_KEY, JSON.stringify(memory.slice(-60))); } catch (e) {}
   paintMemory();
+  cloudPush('memory');
 }
 function paintMemory() {
   const el = $('#mcount');
@@ -151,6 +153,187 @@ function remember(fact) {
   saveMemory();
   return true;
 }
+
+/* ── cloud vault: Turso, so a second phone can pick up where this one left off ──
+   The passphrase never leaves the phone. Only sha256(passphrase) is sent, and it is the
+   row key in the database, so the vault is unreadable to everyone else. */
+const CLOUD_KEY = 'beastai.cloud.v1';
+let cloud = null;
+try { cloud = JSON.parse(localStorage.getItem(CLOUD_KEY) || 'null'); } catch (e) { cloud = null; }
+const saveCloud = () => { try { localStorage.setItem(CLOUD_KEY, JSON.stringify(cloud)); } catch (e) {} };
+let cloudQuiet = false, cloudTimer = null;
+
+function sha256fallback(str) {
+  // only used when crypto.subtle is missing (file:// or a very old browser)
+  const K = [0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2];
+  const bytes = new TextEncoder().encode(str);
+  const H = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
+  const bits = bytes.length * 8;
+  const buf = new Uint8Array(((bytes.length + 9 + 63) >> 6) << 6);
+  buf.set(bytes); buf[bytes.length] = 0x80;
+  const dv = new DataView(buf.buffer);
+  dv.setUint32(buf.length - 8, Math.floor(bits / 4294967296), false);
+  dv.setUint32(buf.length - 4, bits >>> 0, false);
+  const r = (x, n) => (x >>> n) | (x << (32 - n));
+  const w = new Uint32Array(64);
+  for (let i = 0; i < buf.length; i += 64) {
+    for (let t = 0; t < 16; t++) w[t] = dv.getUint32(i + t * 4, false);
+    for (let t = 16; t < 64; t++) {
+      const a15 = w[t - 15], a2 = w[t - 2];
+      w[t] = (w[t - 16] + (r(a15, 7) ^ r(a15, 18) ^ (a15 >>> 3)) + w[t - 7] +
+              (r(a2, 17) ^ r(a2, 19) ^ (a2 >>> 10))) >>> 0;
+    }
+    let a = H[0], b = H[1], c = H[2], d = H[3], e = H[4], f = H[5], g = H[6], h = H[7];
+    for (let t = 0; t < 64; t++) {
+      const t1 = (h + (r(e, 6) ^ r(e, 11) ^ r(e, 25)) + ((e & f) ^ (~e & g)) + K[t] + w[t]) >>> 0;
+      const t2 = ((r(a, 2) ^ r(a, 13) ^ r(a, 22)) + ((a & b) ^ (a & c) ^ (b & c))) >>> 0;
+      h = g; g = f; f = e; e = (d + t1) >>> 0; d = c; c = b; b = a; a = (t1 + t2) >>> 0;
+    }
+    H[0] = (H[0] + a) >>> 0; H[1] = (H[1] + b) >>> 0; H[2] = (H[2] + c) >>> 0; H[3] = (H[3] + d) >>> 0;
+    H[4] = (H[4] + e) >>> 0; H[5] = (H[5] + f) >>> 0; H[6] = (H[6] + g) >>> 0; H[7] = (H[7] + h) >>> 0;
+  }
+  return H.map(x => (x >>> 0).toString(16).padStart(8, '0')).join('');
+}
+async function sha256hex(str) {
+  try {
+    if (window.crypto && crypto.subtle) {
+      const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(str));
+      return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('');
+    }
+  } catch (e) {}
+  return sha256fallback(str);
+}
+
+function cloudStripChat() {
+  // images are megabytes; the cloud copy keeps text and actions only
+  return chat.filter(m => !m.pending).slice(-40).map(m => {
+    const c = Object.assign({}, m); delete c.image; return c;
+  });
+}
+async function cloudCall(op, extra) {
+  const r = await fetch('/api/sync', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-beast-vault': String(cloud.hash || '') },
+    body: JSON.stringify(Object.assign({ key: cloud.hash, op }, extra || {})),
+  });
+  let j = {};
+  try { j = await r.json(); } catch (e) {}
+  if (!r.ok) throw new Error((j.hint || j.error || ('sync failed (' + r.status + ')')).slice(0, 200));
+  return j;
+}
+function cloudMerge(remote) {
+  let facts = 0, msgs = 0;
+  (remote.memory || []).forEach(f => {
+    const t = String(f || '').trim();
+    if (t && !memory.some(m => m.toLowerCase() === t.toLowerCase())) { memory.push(t); facts++; }
+  });
+  const localMsgs = chat.filter(m => !m.pending);
+  if (Array.isArray(remote.chat) && remote.chat.length > localMsgs.length) {
+    msgs = remote.chat.length - localMsgs.length;
+    chat = remote.chat.concat(chat.filter(m => m.pending));
+  }
+  const st = remote.state || {};
+  (st.reminders || []).forEach(r => {
+    if (!S.reminders.some(x => x.title === r.title && x.when === r.when)) S.reminders.push(r);
+  });
+  (st.notes || []).forEach(n => {
+    if (!S.notes.some(x => x.text === n.text)) S.notes.push(n);
+  });
+  if (remote.apps && typeof remote.apps === 'object') {
+    const local = taughtApps();
+    let newApps = 0;
+    Object.keys(remote.apps).forEach(k => { if (!local[k]) { local[k] = remote.apps[k]; newApps++; } });
+    if (newApps) { try { localStorage.setItem('beast.apps', JSON.stringify(local)); } catch (e) {} }
+  }
+  saveMemory(); saveChat(); save();
+  return { facts, msgs };
+}
+async function cloudPull(manual) {
+  if (!cloud || !cloud.hash) return;
+  try {
+    const j = await cloudCall('pull');
+    let got = { facts: 0, msgs: 0 };
+    if (j.found) {
+      cloudQuiet = true;
+      try { got = cloudMerge(j); } finally { cloudQuiet = false; }
+      render();
+    }
+    cloud.ok = true; cloud.at = Date.now(); cloud.msg = '';
+    if (manual) {
+      addRowHint(j.found
+        ? 'Cloud: pulled ' + got.msgs + ' message(s) and ' + got.facts + ' memory fact(s) from your vault.'
+        : 'Cloud: this passphrase has no vault yet — pushing this phone\u2019s data up now.');
+    }
+  } catch (e) {
+    cloud.ok = false; cloud.msg = String(e.message || e).slice(0, 160);
+    if (manual) addRowHint('Cloud: ' + cloud.msg);
+  }
+  saveCloud(); paintCloud();
+  if (manual) cloudPush();
+}
+function cloudPush(reason) {
+  if (!cloud || !cloud.hash || cloudQuiet) return;
+  clearTimeout(cloudTimer);
+  cloudTimer = setTimeout(async () => {
+    try {
+      await cloudCall('push', { data: { memory: memory.slice(-60), chat: cloudStripChat(), state: S, apps: taughtApps() } });
+      cloud.ok = true; cloud.at = Date.now(); cloud.msg = '';
+    } catch (e) {
+      cloud.ok = false; cloud.msg = String(e.message || e).slice(0, 160);
+    }
+    saveCloud(); paintCloud();
+  }, 1200);
+}
+function cloudStatusText() {
+  if (!cloud || !cloud.hash) return 'off — this phone only';
+  const id = cloud.hash.slice(0, 6) + '\u2026';
+  if (!cloud.ok && cloud.msg) return 'error — ' + esc(cloud.msg);
+  if (!cloud.at) return 'connected (' + id + '), not synced yet';
+  const secs = Math.max(1, Math.round((Date.now() - cloud.at) / 1000));
+  const ago = secs < 60 ? secs + 's ago' : Math.round(secs / 60) + ' min ago';
+  return 'synced ' + ago + ' \u00b7 vault ' + id;
+}
+function paintCloud() {
+  const el = document.getElementById('cloudline');
+  if (el) el.innerHTML = cloudStatusText() + (cloud && cloud.hash ? ' \u00b7 ' + cloudLinks() : ' \u00b7 ' + cloudLinks());
+}
+function cloudLinks() {
+  return cloud && cloud.hash
+    ? '<a href="#" data-cloud="now" style="color:var(--acc)">sync now</a> \u00b7 ' +
+      '<a href="#" data-cloud="off" style="color:var(--bad)">disconnect</a>'
+    : '<a href="#" data-cloud="connect" style="color:var(--acc)">connect a passphrase</a>';
+}
+async function cloudConnect() {
+  const phrase = prompt('Choose a passphrase for your cloud vault.\n\nType the same one on your other phone to see the same memory and chat. Keep it simple but not guessable — it is the only key.');
+  if (!phrase) return;
+  if (String(phrase).trim().length < 6) { addRowHint('Use at least 6 characters, or anyone could guess your vault.'); return; }
+  cloud = { hash: await sha256hex('beastai.vault.v1:' + String(phrase).trim()), at: 0, ok: false, msg: '' };
+  saveCloud(); paintCloud();
+  addRowHint('Connecting to your cloud vault\u2026');
+  await cloudPull(true);
+}
+function cloudWire() {
+  const host = document.getElementById('panellist');
+  if (!host) return;
+  host.querySelectorAll('[data-cloud]').forEach(a => {
+    a.onclick = async ev => {
+      ev.preventDefault(); ev.stopPropagation();
+      const what = a.dataset.cloud;
+      if (what === 'connect') { $('#panel').style.display = 'none'; await cloudConnect(); }
+      else if (what === 'now') {
+        if (!cloud || !cloud.hash) return;
+        $('#panel').style.display = 'none';
+        addRowHint('Syncing with the cloud\u2026');
+        await cloudPull(true);
+      } else if (what === 'off') {
+        if (!confirm('Stop backing up to the cloud on this phone? Your data stays on the server.')) return;
+        try { await fetch('/api/sync', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-beast-vault': cloud.hash }, body: JSON.stringify({ key: cloud.hash, op: 'push', data: { memory: [], chat: [], state: {}, apps: {} } }) }); } catch (e) {}
+        cloud = null; saveCloud(); openPanel(); paintCloud();
+      }
+    };
+  });
+}
+
 
 function systemPrompt() {
   let tz = '';
@@ -181,13 +364,19 @@ function openPanel() {
   rows.push('<b style="color:var(--txt)">Reminders</b> — ' + rem.length + ' open' +
             (rem.length ? ': ' + esc(rem.map(r => r.title + ' @ ' + r.human).join('; ')) : ''));
   rows.push('<b style="color:var(--txt)">Notes</b> — ' + S.notes.length);
-  rows.push('<br>All of this lives in <b style="color:var(--txt)">this browser on this phone</b> ' +
-            '(localStorage). No account, no server, no backup. Clear site data or wipe here and it is gone. ' +
-            'The models see only the messages you send them.');
+  rows.push('<br>Every copy lives first in <b style="color:var(--txt)">this browser on this phone</b> ' +
+            '(localStorage), so it works with no network. Clearing site data or wiping here deletes the phone copy.');
+  rows.push('<b style="color:var(--txt)">Cloud vault</b> — <span id="cloudline">' + cloudStatusText() + ' \u00b7 ' + cloudLinks() + '</span>');
+  rows.push(cloud && cloud.hash
+    ? 'With the vault on, the same memory and chat follow you to any device where you type the same passphrase. ' +
+      'The passphrase never leaves the phone \u2014 only its hash is stored, and it is the key to the row.'
+    : 'Without it there is no backup: a new phone starts empty. Connect a passphrase to keep a copy in your own Turso database.');
+  rows.push('The models see only the messages you send them.');
   $('#panellist').innerHTML = rows.join('<br>');
   $('#panellist').querySelectorAll('[data-forget]').forEach(a => {
     a.onclick = ev => { ev.preventDefault(); memory.splice(+a.dataset.forget, 1); saveMemory(); openPanel(); };
   });
+  cloudWire();
   $('#panel').style.display = 'block';
 }
 $('#panelclose').onclick = () => { $('#panel').style.display = 'none'; };
@@ -330,7 +519,7 @@ function testVoice() { primeSpeech(); speak('Beast A I here. Voice is on.', true
 const KEY = 'beast.state.v1';
 let S = { reminders: [], notes: [] };
 try { S = Object.assign(S, JSON.parse(localStorage.getItem(KEY) || '{}')); } catch (e) {}
-const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) {} };
+const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) {} cloudPush('state'); };
 
 const WEB = {
   youtube: 'https://youtube.com', google: 'https://google.com', gmail: 'https://mail.google.com',
@@ -749,5 +938,6 @@ function tick() {
 setInterval(tick, 5000);
 tick();
 render();
+if (cloud && cloud.hash) setTimeout(() => { cloudPull(false); }, 900);
 </script>
 </body></html>
