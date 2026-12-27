@@ -63,6 +63,20 @@
   <button class="ghost" id="newchat" title="New chat">＋</button>
 </header>
 
+<div id="panel" style="display:none;position:fixed;inset:0;z-index:20;background:rgba(0,0,0,.65)">
+  <div style="background:var(--panel);max-width:520px;margin:7vh auto;border:1px solid var(--line);border-radius:14px;
+              padding:16px;max-height:82vh;overflow:auto;color:var(--txt)">
+    <h3 style="margin:0 0 10px;font-size:15px">What Beast AI keeps on this phone</h3>
+    <div id="panellist" style="font-size:13px;color:var(--dim);line-height:1.7"></div>
+    <div style="display:flex;gap:8px;margin-top:16px;flex-wrap:wrap">
+      <button class="ghost" id="askmem">what do you remember</button>
+      <button class="ghost" id="exportchat">export chat</button>
+      <button class="ghost" id="wipe" style="color:var(--bad);border-color:var(--bad)">wipe everything</button>
+      <button class="ghost" id="panelclose">close</button>
+    </div>
+  </div>
+</div>
+
 <main id="scroll">
   <div id="thread"></div>
   <div id="due"></div>
@@ -332,6 +346,59 @@ function remember(fact) {
   return true;
 }
 
+function systemPrompt() {
+  let tz = '';
+  try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (e) {}
+  const bits = [
+    'You are Beast AI, a warm, direct assistant running on the user\'s Android phone.',
+    'Speak plainly: short spoken sentences (they are read aloud), no headings, no bullet spam unless asked.',
+    'Current time for the user: ' + new Date().toString().slice(0, 21) + (tz ? ' (' + tz + ')' : '') + '.',
+  ];
+  if (memory.length) bits.push('Things the user asked you to remember (use naturally, do not recite the list):\n- ' + memory.join('\n- '));
+  const rem = S.reminders.filter(r => !r.done).slice(0, 12);
+  if (rem.length) bits.push('Their open reminders: ' + rem.map(r => r.title + ' at ' + r.human).join('; ') + '.');
+  const notes = S.notes.slice(-6);
+  if (notes.length) bits.push('Notes they saved earlier: ' + notes.map(n => n.text).join('; ') + '.');
+  return bits.join('\n');
+}
+
+/* ── the panel: show exactly what is stored, and let them delete it ─────── */
+function openPanel() {
+  const rem = S.reminders.filter(r => !r.done);
+  const rows = [];
+  rows.push('<b style="color:var(--txt)">Memory</b> — ' + memory.length + ' saved fact' + (memory.length === 1 ? '' : 's'));
+  if (memory.length) rows.push(memory.map((f, i) =>
+    '\u2022 ' + esc(f) + ' <a href="#" data-forget="' + i + '" style="color:var(--bad);text-decoration:none">\u2715</a>').join('<br>'));
+  else rows.push('Nothing yet. Say "remember that my name is \u2026".');
+  rows.push('<br><b style="color:var(--txt)">Chat history</b> — ' + chat.filter(m => !m.pending).length +
+            ' message(s), newest 20 sent to the model with each question.');
+  rows.push('<b style="color:var(--txt)">Reminders</b> — ' + rem.length + ' open' +
+            (rem.length ? ': ' + esc(rem.map(r => r.title + ' @ ' + r.human).join('; ')) : ''));
+  rows.push('<b style="color:var(--txt)">Notes</b> — ' + S.notes.length);
+  rows.push('<br>All of this lives in <b style="color:var(--txt)">this browser on this phone</b> ' +
+            '(localStorage). No account, no server, no backup. Clear site data or wipe here and it is gone. ' +
+            'The models see only the messages you send them.');
+  $('#panellist').innerHTML = rows.join('<br>');
+  $('#panellist').querySelectorAll('[data-forget]').forEach(a => {
+    a.onclick = ev => { ev.preventDefault(); memory.splice(+a.dataset.forget, 1); saveMemory(); openPanel(); };
+  });
+  $('#panel').style.display = 'block';
+}
+$('#panelclose').onclick = () => { $('#panel').style.display = 'none'; };
+$('#askmem').onclick = () => { $('#panel').style.display = 'none'; $('#box').value = 'what do you remember'; send(); };
+$('#exportchat').onclick = () => {
+  const ok = downloadFile('beast-ai-chat.json', JSON.stringify({ saved: new Date().toISOString(), memory, chat, reminders: S.reminders, notes: S.notes }, null, 2), 'application/json');
+  addRowHint(ok ? 'Exported beast-ai-chat.json to your downloads.' : 'This browser refused the download.');
+};
+$('#wipe').onclick = () => {
+  if (!confirm('Delete the chat, memory, reminders and notes from this phone?')) return;
+  chat = []; memory = []; S = { reminders: [], notes: [] };
+  saveChat(); saveMemory(); save();
+  pendingImage = null; clearAttachment();
+  $('#panel').style.display = 'none'; render();
+  addRowHint('Everything on this phone is wiped.');
+};
+
 /* ── tiny markdown, escaped first ───────────────────────────────────────── */
 function md(text) {
   let s = esc(text || '');
@@ -545,6 +612,13 @@ function runLocal(text) {
       ? 'I remember ' + memory.length + ' thing' + (memory.length === 1 ? '' : 's') + ':\n' + memory.map(x => '• ' + x).join('\n')
       : 'Nothing yet. Say "remember that my name is …" and I will keep it.' };
   }
+  if ((m = t.match(/^forget (?:that )?(.+)$/i))) {
+    const needle = m[1].trim().toLowerCase();
+    const before = memory.length;
+    memory = memory.filter(x => !x.toLowerCase().includes(needle));
+    saveMemory();
+    return { message: before === memory.length ? 'I did not have that saved.' : 'Forgotten: ' + m[1].trim() };
+  }
   if (/^forget (everything|all|my memory)$/i.test(low)) {
     memory = []; saveMemory();
     return { message: 'Memory cleared. The chat history is still there — tap ＋ for a clean slate.' };
@@ -703,10 +777,7 @@ async function send() {
     }
     return { role: m.role, content: m.content };
   });
-  const withMemory = memory.length
-    ? [{ role: 'system', content: 'Things this user asked you to remember. Use them naturally, do not recite them:\n- ' +
-        memory.join('\n- ') }].concat(history)
-    : history;
+  const withMemory = [{ role: 'system', content: systemPrompt() }].concat(history);
   try {
     const { model, full } = await ask(withMemory, partial => { chat[idx].content = partial; bump(idx); });
     chat[idx].pending = false;
@@ -847,10 +918,7 @@ $('#mic').onclick = () => {
 };
 micPaint();
 
-$('#mchip').onclick = () => {
-  $('#box').value = 'what do you remember';
-  send();
-};
+$('#mchip').onclick = () => openPanel();
 paintMemory();
 
 /* ── due reminders ──────────────────────────────────────────────────────── */
