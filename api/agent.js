@@ -445,7 +445,9 @@ module.exports = async function handler(req, res) {
   }
   const ip = (req.headers['x-forwarded-for'] || '').split(',')[0].trim() || 'unknown';
   if (limited(ip)) return res.status(429).json({ error: 'Too many agent runs this hour. Rest a little.' });
-  if (!KEY()) return res.status(500).json({ error: 'No OpenRouter key configured on the server.' });
+  if (!Object.values(PROVIDERS).some(p => p.key())) {
+    return res.status(500).json({ error: 'No model key configured on the server.' });
+  }
 
   let body;
   try { body = typeof req.body === 'string' ? JSON.parse(req.body) : (req.body || {}); }
