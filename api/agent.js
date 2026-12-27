@@ -213,6 +213,7 @@ async function callModel(messages, opts) {
     ? [
         { p: 'openrouter', m: 'google/gemini-2.5-flash-lite', mt: mt || 1600 },
         { p: 'google', m: 'gemini-3.5-flash-lite', mt: mt || 1600 },
+        { p: 'google', m: 'gemini-3.5-flash-lite', mt: Math.max(1200, mt) },
         { p: 'grok', m: 'grok-4.3', mt: mt || 1600 },
         { p: 'openrouter', m: 'google/gemini-2.5-flash-lite', mt: 800 },
       ]
@@ -243,7 +244,8 @@ async function callModel(messages, opts) {
         const j = JSON.parse(raw);
         const m = ((j.choices || [])[0] || {}).message;
         if (m && (m.tool_calls || String(m.content || '').trim())) {
-          return { message: m, model: prov.label + ' ' + step.m };
+          return { message: m, model: prov.label + ' ' + step.m,
+                   finish: (((j.choices || [])[0] || {}).finish_reason) || '' };
         }
         lastError = prov.label + ' ' + step.m + ': empty message';
         continue;
@@ -261,6 +263,23 @@ async function callModel(messages, opts) {
    request would otherwise return no file at all. One plain completion — the same call the
    working /api/chat route makes — can still write the file, and the phone runs it in the page. */
 const BUILDY = /\b(build|make me|create|write)\b[\s\S]{0,60}\b(file|page|app|site|website|html|script|program|game|calculator|tool|bot|form|timer|converter|tracker|dashboard)\b/i;
+
+/* A file that fetches a font, a CDN script or an image from the internet is not a file that runs
+   on a phone with no connection. Everything external is removed, and a file that was cut off by
+   the token limit is reported so the caller can ask again for a smaller one. */
+function offlineSafe(html) {
+  return String(html)
+    .replace(/<link\b[^>]*href=["']https?:\/\/[^"']*["'][^>]*>/gi, '')
+    .replace(/<script\b[^>]*src=["']https?:\/\/[^"']*["'][^>]*>\s*<\/script>/gi, '')
+    .replace(/@import\s+url\(\s*["']?https?:\/\/[^)]*\)\s*;?/gi, '')
+    .replace(/\s*url\(\s*["']?https?:\/\/[^)]*\)/gi, '')
+    .replace(/<img\b([^>]*)src=["']https?:\/\/[^"']*["']/gi, '<img$1src=""');
+}
+function looksCutOff(html) {
+  const t = String(html || '').trim();
+  if (!/<!doctype html|<html/i.test(t)) return false;
+  return !/<\/html>\s*$/i.test(t);
+}
 
 function parseWrittenFile(text) {
   const s = String(text || '');
@@ -280,18 +299,25 @@ function parseWrittenFile(text) {
   return { path: name.replace(/^\/+/, ''), content: body };
 }
 
-async function writeFileDirect(askText, onStep, mt) {
+async function writeFileDirect(askText, onStep, mt, compact) {
   if (onStep) onStep({ label: 'writing the file' });
   const wrap = await callModel([
     { role: 'system', content: 'You write one complete, working file. Reply with the first line exactly ' +
       '"FILENAME: name.ext", then the entire file inside a single fenced code block. No commentary, ' +
-      'no placeholders, no partial files. One self-contained file that works when opened.' },
+      'no placeholders, no partial files, and the file must be finished — closing tags included. ' +
+      'It must work with no internet: no CDN, no Google Fonts, no external images, no http(s) links; ' +
+      'use system fonts and inline CSS. If the thing needs behaviour (a countdown, a sum, a click), ' +
+      'put real working JavaScript in a <script> block. ' +
+      (compact ? 'Keep it compact: under 90 lines, only what makes it work.' : '') },
     { role: 'user', content: String(askText || '').slice(0, 1200) },
   ], { tools: false, model: 'google/gemini-2.5-flash-lite', mt: mt || 1600 });
   if (!wrap || wrap.error) return { error: (wrap && wrap.error) || 'no reply' };
   const said = String((wrap.message && wrap.message.content) || '');
-  const file = parseWrittenFile(said);
-  return file ? { file } : { error: 'unparseable: ' + said.slice(0, 120) };
+  const parsed = parseWrittenFile(said);
+  if (!parsed) return { error: 'unparseable: ' + said.slice(0, 120) };
+  parsed.content = offlineSafe(parsed.content);
+  if (looksCutOff(parsed.content)) return { error: 'cut off at ' + parsed.content.length + ' bytes' };
+  return { file: parsed };
 }
 
 async function runAgent(askText, history, live, onStep) {
@@ -307,7 +333,7 @@ async function runAgent(askText, history, live, onStep) {
     if (name === 'run_js') return runJs(args.code || '');
     if (name === 'write_file') {
       const p = String(args.path || 'file.txt').replace(/^\/+/, '').slice(0, 120);
-      const c = String(args.content == null ? '' : args.content);
+      const c = offlineSafe(String(args.content == null ? '' : args.content));
       if (c.length > 300000) return { ok: false, error: 'file too large (300 KB max)' };
       files.set(p, c);
       return { ok: true, path: p, bytes: c.length, files: [...files.keys()] };
@@ -405,9 +431,10 @@ async function runAgent(askText, history, live, onStep) {
   // No file and nothing useful said: write it with one plain completion, then hand it to the phone.
   if (!files.size && BUILDY.test(String(askText || ''))) {
     let why = '';
-    for (const mt of [1600, 1000, 700]) {
+    const tries = [{ mt: 3000 }, { mt: 2000, compact: true }, { mt: 1200, compact: true }];
+    for (const t of tries) {
       try {
-        const got = await writeFileDirect(askText, onStep, mt);
+        const got = await writeFileDirect(askText, onStep, t.mt, t.compact);
         if (got.file) {
           files.set(got.file.path, got.file.content);
           steps.push({ label: 'wrote ' + got.file.path });
