@@ -33,3 +33,14 @@ offline-assistant/config.local.json
 offline-runtime/online-sync.json
 .env
 *.pem
+
+# npm cache / dependencies (never commit these)
+.npm/
+node_modules/
+
+# personal files uploaded to the workspace — screenshots etc.
+uploads/
+
+# python bytecode
+__pycache__/
+*.pyc
