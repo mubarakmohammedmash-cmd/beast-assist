@@ -1,7 +1,24 @@
-# Beast Assist — web UI (run it on a computer)
+# Beast Assist — web UI (run it on your phone or computer)
 
-Same Beast Assist, in a browser tab instead of a phone terminal. One file, no
-dependencies, no build step.
+Same Beast Assist, in a browser tab instead of a terminal. No dependencies, no
+build step, no internet, no account. It runs *on the device you're holding*.
+
+## The one command
+
+```bash
+bash start-web.sh
+```
+
+Then open **http://localhost:8000** in the browser — on the phone itself, or on
+any computer. No token, no laptop, no network.
+
+The script finds a model if you have one, starts `llama-server` for you, waits
+until it answers, and prints both the `localhost` link and your LAN link. If no
+model is found it says so and starts the UI anyway.
+
+Stop with Ctrl-C; `kill $(cat llama-web.pid)` stops the model too.
+
+## The manual way
 
 ```bash
 python3 webui.py          # → http://localhost:8000
