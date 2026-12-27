@@ -89,6 +89,7 @@
       <code>note buy milk</code> · <code>appointment with the dentist on tuesday at 11am</code> ·
       <code>open youtube</code> · <code>email the report to boss@work.com</code>
     </div>
+    <div class="hint" id="micnote" style="color:var(--acc);margin-top:6px"></div>
   </div>
 
   <div class="card">
@@ -118,6 +119,22 @@
   <div class="card">
     <h2>Notes &amp; outbox</h2>
     <div id="side"><div class="empty">Nothing saved.</div></div>
+  </div>
+
+  <div class="card">
+    <h2>Apps (Android)</h2>
+    <div class="hint" style="margin-top:0">
+      Chrome will not tell a page which apps you have installed, so I cannot discover them
+      from here. Name a package and I can still launch it with an Android intent.
+      One per line: <code>dream league soccer = com.firsttouchgames.dls7</code>
+    </div>
+    <textarea id="appbox" spellcheck="false" rows="3"
+      style="width:100%;margin-top:10px;background:#0e141b;color:var(--txt);border:1px solid var(--line);
+             border-radius:9px;padding:11px 12px;font:13px ui-monospace,SFMono-Regular,monospace;resize:vertical"></textarea>
+    <div class="two">
+      <button class="ghost" id="appsave">save apps</button>
+      <button class="ghost" id="appclear">forget</button>
+    </div>
   </div>
 
   <div class="card">
@@ -397,12 +414,48 @@ function speak(text, force) {
     const u = new SpeechSynthesisUtterance(text);
     const want = $('#voice').value;
     if (want) { const v = speechSynthesis.getVoices().find(v => v.name === want); if (v) u.voice = v; }
-    u.rate = preset.rate; u.pitch = preset.pitch; u.onerror = () => {};
+    u.rate = preset.rate; u.pitch = preset.pitch;
+    speakingNow = true;
+    if (listening && recog) { try { recog.stop(); } catch (e) {} }
+    const resume = () => {
+      speakingNow = false;
+      if (listening) { try { recog.start(); } catch (e) {} }
+    };
+    u.onend = resume; u.onerror = resume;
     speechSynthesis.speak(u);
   } catch (e) {}
 }
 function testVoice() { speak('Beast Assist is listening. Reminders, notes and questions, all offline.', true); }
 $('#vtest').onclick = testVoice;
+
+/* ── taught apps ─────────────────────────────────────────────────────────── */
+function parseApps(txt) {
+  const out = {};
+  String(txt || '').split('\n').forEach(line => {
+    const parts = line.split('=');
+    if (parts.length !== 2) return;
+    const k = parts[0].trim().toLowerCase(), v = parts[1].trim();
+    if (k && /^[a-z][\w]*\.[\w.]+$/i.test(v)) out[k] = v;
+  });
+  return out;
+}
+function paintApps() {
+  const t = taughtApps();
+  $('#appbox').value = Object.keys(t).map(k => k + ' = ' + t[k]).join('\n');
+}
+paintApps();
+$('#appsave').onclick = () => {
+  const t = parseApps($('#appbox').value);
+  localStorage.setItem('beast.apps', JSON.stringify(t));
+  paintApps();
+  const n = Object.keys(t).length;
+  addRow({ ok: n > 0, message: n ? 'Saved ' + n + ' app' + (n === 1 ? '' : 's') + ' — try "open ' +
+            Object.keys(t)[0] + '".' : 'Nothing saved. Use one "name = package" per line.' });
+};
+$('#appclear').onclick = () => {
+  localStorage.removeItem('beast.apps'); paintApps();
+  addRow({ ok: true, message: 'App list cleared.' });
+};
 
 /* ── brain ───────────────────────────────────────────────────────────────── */
 const BRAIN = () => ({
@@ -452,6 +505,53 @@ const WEB = {
   vercel: 'https://vercel.com', chatgpt: 'https://chatgpt.com', wikipedia: 'https://wikipedia.org',
   news: 'https://news.google.com', weather: 'https://weather.com', translate: 'https://translate.google.com',
 };
+/* Apps can't be enumerated by a web page — the browser blocks it. But a known
+   package can still be launched on Android with an intent: URL. */
+const BUILTIN_APPS = {
+  'dream league soccer': 'com.firsttouchgames.dls7',
+  'dream league': 'com.firsttouchgames.dls7',
+  'dls': 'com.firsttouchgames.dls7',
+  'whatsapp': 'com.whatsapp',
+  'youtube': 'com.google.android.youtube',
+  'instagram': 'com.instagram.android',
+  'facebook': 'com.facebook.katana',
+  'twitter': 'com.twitter.android',
+  'x': 'com.twitter.android',
+  'tiktok': 'com.zhiliaoapp.musically',
+  'telegram': 'org.telegram.messenger',
+  'spotify': 'com.spotify.music',
+  'gmail': 'com.google.android.gm',
+  'chrome': 'com.android.chrome',
+  'play store': 'com.android.vending',
+  'netflix': 'com.netflix.mediaclient',
+  'maps': 'com.google.android.apps.maps',
+  'calendar': 'com.google.android.calendar',
+  'calculator': 'com.google.android.calculator',
+  'settings': 'com.android.settings',
+  'zoom': 'us.zoom.videomeetings',
+  'opera': 'com.opera.browser',
+  'phone': 'com.google.android.dialer',
+  'messages': 'com.google.android.apps.messaging',
+  'camera': 'com.google.android.GoogleCamera',
+};
+function taughtApps() { try { return JSON.parse(localStorage.getItem('beast.apps') || '{}'); } catch (e) { return {}; } }
+function allApps() { return Object.assign({}, BUILTIN_APPS, taughtApps()); }
+function findPkg(key) {
+  const apps = allApps();
+  const names = Object.keys(apps);
+  if (apps[key]) return apps[key];
+  for (const n of names) if (key.includes(n) || n.includes(key)) return apps[n];
+  return null;
+}
+const isAndroid = () => /Android/i.test(navigator.userAgent || '');
+function intentUrl(pkg) {
+  const fallback = encodeURIComponent('https://play.google.com/store/apps/details?id=' + pkg);
+  return 'intent://#Intent;action=android.intent.action.MAIN;' +
+         'category=android.intent.category.LAUNCHER;package=' + pkg + ';' +
+         'launchFlags=0x10000000;S.browser_fallback_url=' + fallback + ';end';
+}
+function playUrl(pkg) { return 'https://play.google.com/store/apps/details?id=' + pkg; }
+
 function resolveOpen(spoken) {
   let key = (spoken || '').trim().replace(/\.$/, '').toLowerCase();
   for (const noise of ['my ', 'the ', 'app ', 'open ']) if (key.startsWith(noise)) key = key.slice(noise.length).trim();
@@ -460,6 +560,8 @@ function resolveOpen(spoken) {
   if (/\.[a-z]{2,}(\/|$)/.test(key) || key.startsWith('http')) {
     return { url: key.startsWith('http') ? key : 'https://' + key, note: spoken };
   }
+  const pkg = findPkg(key);
+  if (pkg) return { pkg };
   return { search: key };
 }
 
@@ -477,10 +579,27 @@ function runText(text) {
   if (it && it.intent === 'open') {
     const t = resolveOpen(it.app);
     if (t.error) return { ok: false, message: t.error };
+    if (t.pkg) {
+      const label = it.app.replace(/^(my|the|app)\s+/i, '');
+      if (isAndroid()) {
+        const url = intentUrl(t.pkg);
+        try { window.location.href = url; } catch (e) {}
+        return { ok: true, message: 'Opening ' + label + ' — if nothing happens it is not installed, ' +
+                                    'and Android will offer the Play Store instead.', url: playUrl(t.pkg) };
+      }
+      const p = playUrl(t.pkg);
+      window.open(p, '_blank', 'noopener');
+      return { ok: true, message: 'Launching another app only works on the phone (Android). ' +
+                                  'Here is ' + t.pkg + ' instead.', url: p };
+    }
     if (t.url) { window.open(t.url, '_blank', 'noopener'); return { ok: true, message: 'Open ' + t.url, url: t.url }; }
-    const q = 'https://www.google.com/search?q=' + encodeURIComponent(t.search);
-    window.open(q, '_blank', 'noopener');
-    return { ok: true, message: 'No app to launch from a web page — searched the web for "' + t.search + '"', url: q };
+    const q = 'https://play.google.com/store/search?q=' + encodeURIComponent(t.search) + '&c=apps';
+    return { ok: false,
+             message: 'A web page cannot see which apps you have installed — the browser blocks that, ' +
+                      'so I genuinely cannot tell whether "' + t.search + '" is there. The phone build ' +
+                      'reads your app list and launches it. To do it from this page, add the app under ' +
+                      '"Apps (Android)" below.',
+             url: q };
   }
 
   if (it && it.intent === 'call') {
@@ -581,17 +700,62 @@ document.querySelectorAll('.hint code').forEach(c => {
   c.onclick = () => { $('#cmd').value = c.textContent; $('#cmd').focus(); };
 });
 
+// ── mic: a session that keeps listening, not one command per tap ───────────
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-$('#mic').onclick = () => {
+let listening = false, recog = null, recErrors = 0, speakingNow = false, resumeTimer = null;
+
+function micPaint() {
+  const b = $('#mic');
+  b.classList.toggle('rec', listening);
+  b.textContent = listening ? '⏹' : '🎤';
+  b.title = listening ? 'Stop listening' : 'Start listening — stays on for every command';
+  $('#micnote').textContent = listening ? 'Listening… just talk. Tap ⏹ when you are done.' : '';
+}
+function stopListening(msg) {
+  listening = false; micPaint();
+  if (recog) { try { recog.stop(); } catch (e) {} }
+  if (msg) addRow({ ok: false, message: msg });
+}
+function startListening() {
   if (!SR) { addRow({ ok: false, message: 'This browser has no speech recognition. Type instead.' }); return; }
-  const r = new SR();
-  r.lang = navigator.language || 'en-US'; r.interimResults = false; r.maxAlternatives = 1;
-  const btn = $('#mic'); btn.classList.add('rec');
-  r.onresult = e => { $('#cmd').value = e.results[0][0].transcript; run(); };
-  r.onerror = e => addRow({ ok: false, message: /network/i.test(e.error || '') ? 'Mic needs internet — Chrome sends audio to Google. Typing works offline.' : 'Mic error: ' + (e.error || 'unknown') });
-  r.onend = () => btn.classList.remove('rec');
-  try { r.start(); } catch (e) { btn.classList.remove('rec'); }
-};
+  listening = true; recErrors = 0; micPaint();
+  recog = new SR();
+  recog.lang = navigator.language || 'en-US';
+  recog.continuous = true;
+  recog.interimResults = false;
+  recog.maxAlternatives = 1;
+  recog.onresult = e => {
+    let txt = '';
+    for (let i = e.resultIndex; i < e.results.length; i++)
+      if (e.results[i].isFinal) txt += e.results[i][0].transcript;
+    txt = txt.trim();
+    if (!txt) return;
+    recErrors = 0;
+    $('#cmd').value = txt;
+    run();
+  };
+  recog.onerror = e => {
+    const err = (e && e.error) || '';
+    if (err === 'no-speech' || err === 'aborted') return;      // normal between commands
+    recErrors++;
+    if (/not-allowed|service-not-allowed/.test(err))
+      return stopListening('Microphone blocked. Allow it in the address bar, then tap \u{1F3A4} again.');
+    if (/network/.test(err))
+      return stopListening('Mic needs internet \u2014 Chrome sends audio to Google. Typing works offline.');
+    if (recErrors >= 3) stopListening('Mic keeps failing (' + err + '). Tap \u{1F3A4} to try again.');
+  };
+  recog.onend = () => {
+    if (!listening || speakingNow) return;    // resume after the spoken reply instead
+    clearTimeout(resumeTimer);
+    resumeTimer = setTimeout(() => {
+      if (!listening || speakingNow) return;
+      try { recog.start(); } catch (e) {}
+    }, 350);
+  };
+  try { recog.start(); } catch (e) { stopListening('Could not start the mic.'); }
+}
+$('#mic').onclick = () => (listening ? stopListening() : startListening());
+micPaint();
 
 function renderReminders() {
   const box = $('#rem');

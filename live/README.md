@@ -22,3 +22,15 @@ notes, timers, open, call and email.
 
 State lives in `localStorage`, so each browser keeps its own reminders — there is no
 server and nothing is shared between visitors.
+
+## Launching apps from the page
+
+A web page cannot list your installed apps — the browser blocks that, and no trick
+gets around it. What it *can* do is fire an Android intent if it knows the package,
+so `open dream league soccer` works from the page using
+`intent://…#Intent;package=com.firsttouchgames.dls7;…` (with the Play Store as the
+fallback URL when the app isn't installed). Built-in packages are in `BUILTIN_APPS`;
+anything else goes in the **Apps (Android)** card as `name = package`.
+
+The same command on the phone build really launches the app (`monkey -p <pkg>`),
+because there the app list is readable.

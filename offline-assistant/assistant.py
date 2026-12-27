@@ -116,6 +116,28 @@ CONFIG = {
 APPS = {}
 WEB = {}
 
+# Aliases that work with no setup at all. apps.json overrides/extend these.
+DEFAULT_APPS = {
+    # games people actually ask for
+    "dream league soccer": "com.firsttouchgames.dls7",
+    "dream league": "com.firsttouchgames.dls7",
+    "dls": "com.firsttouchgames.dls7",
+    # the usual suspects
+    "youtube": "com.google.android.youtube",
+    "whatsapp": "com.whatsapp",
+    "instagram": "com.instagram.android",
+    "facebook": "com.facebook.katana",
+    "tiktok": "com.zhiliaoapp.musically",
+    "telegram": "org.telegram.messenger",
+    "spotify": "com.spotify.music",
+    "gmail": "com.google.android.gm",
+    "chrome": "com.android.chrome",
+    "maps": "com.google.android.apps.maps",
+    "play store": "com.android.vending",
+    "x": "com.twitter.android",
+}
+APPS.update(DEFAULT_APPS)
+
 # Contacts. Fill this in with the people you actually call/text.
 CONTACTS = {
     # "chidi": "+2348012345678",
@@ -556,8 +578,11 @@ def installed_packages():
     """Ask Android what's actually installed. Cached; `pm list packages` needs
     no root and returns one package per line."""
     cache = os.path.join(HERE, CONFIG.get("apps_index") or "apps_index.json")
+    fresh = 7 * 24 * 3600                     # an index older than a week is a guess
     if os.path.exists(cache):
         try:
+            if time.time() - os.path.getmtime(cache) > fresh:
+                raise OSError("stale")
             with open(cache, encoding="utf-8") as fh:
                 return json.load(fh)
         except Exception:  # noqa: BLE001
@@ -599,6 +624,11 @@ def resolve_app(spoken):
     # 3. spoken alias -> package
     for name, pkg in APPS.items():
         if name in key or key in name:
+            here = installed_packages()
+            if here and pkg not in here:
+                # The index can be stale (you install an app, it never gets
+                # re-listed). Say so, but still try — launch() reports the truth.
+                return "pkg", pkg, f"{name} (not in my app list, trying anyway)"
             return "pkg", pkg, name
 
     # 4. fuzzy match against what's installed: "vscode" -> com.microsoft.vscode

@@ -39,6 +39,20 @@ PORT = int(os.environ.get("PORT", "8000"))
 MODEL_URL = os.environ.get("MODEL_URL", "http://127.0.0.1:8080/v1").rstrip("/")
 MODEL_NAME = os.environ.get("MODEL_NAME", "local")
 STATE_FILE = os.path.join(HERE, "state.json")
+# Are we on the Android device itself? Then "open X" launches the real app
+# instead of handing you a link. On a PC there is nothing to launch.
+ANDROID = bool(os.environ.get("ANDROID")) or os.path.isdir("/data/data/com.termux")
+
+
+def launch_thing(kind, value):
+    """Launch an installed package (or a URL) on Android. Returns (ok, detail)."""
+    launcher = getattr(ENGINE, "launch", None)
+    if launcher is not None:
+        try:
+            return launcher(kind, value)
+        except Exception as exc:  # noqa: BLE001
+            return False, str(exc)
+    return False, "this build has no launcher"
 
 
 def load_engine():
@@ -51,6 +65,13 @@ def load_engine():
     try:
         spec.loader.exec_module(mod)
         mod.CONTACTS.clear()
+        # assistant.py only calls load() from its own main(), so importing it
+        # leaves APPS and WEB empty — which is exactly why "open dream league
+        # soccer" used to fail here even with apps.json filled in.
+        try:
+            mod.load()
+        except Exception as exc:  # noqa: BLE001
+            print(f"apps.json not loaded: {exc}", file=sys.stderr)
         return mod
     except Exception as exc:  # noqa: BLE001
         print(f"engine unavailable: {exc}", file=sys.stderr)
@@ -207,13 +228,33 @@ def handle(text, history=None):
                            f"configured and connectivity returns."}
 
     if kind == "open":
-        k, value, note = ENGINE.resolve_app(action.get("app") or "")
+        spoken = action.get("app") or ""
+        k, value, note = ENGINE.resolve_app(spoken)
         if k == "web":
+            # on Android, open it with the system browser too
+            if ANDROID:
+                ok, detail = launch_thing("web", value)
+                return {"ok": ok, "kind": "open",
+                        "message": f"Opened {value}" if ok else f"Couldn't open {value}: {detail}",
+                        "url": value}
             return {"ok": True, "kind": "open", "message": f"Open {value}",
                     "url": value}
+        if k == "pkg":
+            # a real installed app: launch it, don't send you to a web page
+            shown = note or spoken
+            if not ANDROID:
+                return {"ok": False, "kind": "open",
+                        "message": f"{shown} is an Android app ({value}) — this machine "
+                                   f"can't launch it. Ask the phone.",
+                        "url": f"https://play.google.com/store/apps/details?id={value}"}
+            ok, detail = launch_thing("pkg", value)
+            return {"ok": ok, "kind": "open",
+                    "message": (f"Opened {shown} ({value})" if ok
+                                else f"Found {shown} ({value}) but couldn't launch it: {detail}")}
         return {"ok": False, "kind": "open",
-                "message": f"'{action.get('app')}' isn't an app on this machine. "
-                           f"Try a URL, e.g. 'open google.com'."}
+                "message": note or (f"I don't know an app called '{spoken}'. "
+                                    f"Run `python3 offline-assistant/assistant.py --apps` "
+                                    f"to index what's installed, or add it to apps.json.")}
 
     if kind in ("call", "sms"):
         target = action.get("target") or ""
@@ -312,6 +353,7 @@ PAGE = r"""<!DOCTYPE html>
       <button class="mic" id="mic" title="Speak instead of typing">🎤</button>
       <button id="go">Run</button>
     </div>
+    <div class="hint" id="micnote" style="color:var(--acc);margin-top:6px"></div>
     <div class="hint">
       Try: <code>remind me to check the pot in 20 minutes</code> ·
       <code>note buy milk</code> · <code>appointment with the dentist on tuesday at 11am</code> ·
@@ -410,7 +452,13 @@ function speak(text, force){
     const want = $('#voice').value;
     if (want){ const v = speechSynthesis.getVoices().find(v => v.name === want); if (v) u.voice = v; }
     u.rate = preset.rate; u.pitch = preset.pitch;
-    u.onerror = () => {};
+    speakingNow = true;
+    if (listening && recog) { try { recog.stop(); } catch (e) {} }
+    const resume = () => {
+      speakingNow = false;
+      if (listening) { try { recog.start(); } catch (e) {} }
+    };
+    u.onend = resume; u.onerror = resume;
     speechSynthesis.speak(u);
   } catch(e){ /* preview iframes may block audio; not fatal */ }
 }
@@ -419,28 +467,64 @@ function testVoice(){
 }
 $('#vtest').onclick = testVoice;
 
-// ── mic (needs internet: Chrome transcribes via Google) ─────────────────────
+// ── mic: a session that keeps listening, not one command per tap ───────────
+// (Chrome still transcribes via Google, so this needs a connection.)
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-$('#mic').onclick = () => {
-  if (!SR){
-    addRow({ok:false, message:'This browser has no speech recognition. Type instead.'});
-    return;
-  }
-  const r = new SR();
-  r.lang = 'en-NG' in {} ? 'en-NG' : (navigator.language || 'en-US');
-  r.interimResults = false; r.maxAlternatives = 1;
-  const btn = $('#mic');
-  btn.classList.add('rec');
-  r.onresult = e => { $('#cmd').value = e.results[0][0].transcript; run(); };
-  r.onerror = e => {
-    const offline = /network/i.test(e.error || '');
-    addRow({ok:false, message: offline
-      ? 'Mic needs internet — Chrome sends audio to Google. Typing works offline.'
-      : 'Mic error: ' + (e.error || 'unknown')});
+let listening = false, recog = null, recErrors = 0, speakingNow = false, resumeTimer = null;
+
+function micPaint(){
+  const b = $('#mic');
+  b.classList.toggle('rec', listening);
+  b.textContent = listening ? '\u23F9' : '\u{1F3A4}';
+  b.title = listening ? 'Stop listening' : 'Start listening - stays on for every command';
+  const n = $('#micnote');
+  if (n) n.textContent = listening ? 'Listening\u2026 just talk. Tap \u23F9 when you are done.' : '';
+}
+function stopListening(msg){
+  listening = false; micPaint();
+  if (recog) { try { recog.stop(); } catch (e) {} }
+  if (msg) addRow({ok:false, message: msg});
+}
+function startListening(){
+  if (!SR){ addRow({ok:false, message:'This browser has no speech recognition. Type instead.'}); return; }
+  listening = true; recErrors = 0; micPaint();
+  recog = new SR();
+  recog.lang = navigator.language || 'en-US';
+  recog.continuous = true;
+  recog.interimResults = false;
+  recog.maxAlternatives = 1;
+  recog.onresult = e => {
+    let txt = '';
+    for (let i = e.resultIndex; i < e.results.length; i++)
+      if (e.results[i].isFinal) txt += e.results[i][0].transcript;
+    txt = txt.trim();
+    if (!txt) return;
+    recErrors = 0;
+    $('#cmd').value = txt;
+    run();
   };
-  r.onend = () => btn.classList.remove('rec');
-  try { r.start(); } catch(e){ btn.classList.remove('rec'); }
-};
+  recog.onerror = e => {
+    const err = (e && e.error) || '';
+    if (err === 'no-speech' || err === 'aborted') return;
+    recErrors++;
+    if (/not-allowed|service-not-allowed/.test(err))
+      return stopListening('Microphone blocked. Allow it in the address bar, then tap the mic again.');
+    if (/network/.test(err))
+      return stopListening('Mic needs internet - Chrome sends audio to Google. Typing works offline.');
+    if (recErrors >= 3) stopListening('Mic keeps failing (' + err + '). Tap the mic to try again.');
+  };
+  recog.onend = () => {
+    if (!listening || speakingNow) return;
+    clearTimeout(resumeTimer);
+    resumeTimer = setTimeout(() => {
+      if (!listening || speakingNow) return;
+      try { recog.start(); } catch (e) {}
+    }, 350);
+  };
+  try { recog.start(); } catch (e) { stopListening('Could not start the mic.'); }
+}
+$('#mic').onclick = () => (listening ? stopListening() : startListening());
+micPaint();
 
 function addRow(r){
   const div = document.createElement('div');

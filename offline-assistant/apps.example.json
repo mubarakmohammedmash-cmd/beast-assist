@@ -5,7 +5,20 @@
     "vs code": "com.microsoft.vscode",
     "youtube": "com.google.android.youtube",
     "whatsapp": "com.whatsapp",
-    "termux": "com.termux"
+    "termux": "com.termux",
+    "dream league soccer": "com.firsttouchgames.dls7",
+    "dream league": "com.firsttouchgames.dls7",
+    "dls": "com.firsttouchgames.dls7",
+    "gmail": "com.google.android.gm",
+    "chrome": "com.android.chrome",
+    "maps": "com.google.android.apps.maps",
+    "play store": "com.android.vending",
+    "instagram": "com.instagram.android",
+    "facebook": "com.facebook.katana",
+    "tiktok": "com.zhiliaoapp.musically",
+    "telegram": "org.telegram.messenger",
+    "spotify": "com.spotify.music",
+    "x": "com.twitter.android"
   },
   "web": {
     "code server": "http://127.0.0.1:8000",
