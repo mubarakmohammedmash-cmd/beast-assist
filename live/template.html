@@ -57,6 +57,7 @@
     <option value="gemini">Gemini</option>
   </select>
   <span class="chip" id="vchip">🔊 <b id="vstate">voice on</b></span>
+  <span class="chip" id="mchip">🧠 <b id="mcount">memory 0</b></span>
   <span style="flex:1"></span>
   <button class="ghost" id="mic" title="Talk to it — stays listening">🎤</button>
   <button class="ghost" id="newchat" title="New chat">＋</button>
@@ -104,6 +105,26 @@ function saveChat() {
     });
     localStorage.setItem(CHAT_KEY, JSON.stringify(trimmed));
   } catch (e) {}
+}
+
+/* ── long-term memory: kept on this device, sent with every question ────── */
+const MEM_KEY = 'beastai.memory.v1';
+let memory = [];
+try { memory = JSON.parse(localStorage.getItem(MEM_KEY) || '[]') || []; } catch (e) { memory = []; }
+function saveMemory() {
+  try { localStorage.setItem(MEM_KEY, JSON.stringify(memory.slice(-60))); } catch (e) {}
+  paintMemory();
+}
+function paintMemory() {
+  const el = $('#mcount');
+  if (el) el.textContent = 'memory ' + memory.length;
+}
+function remember(fact) {
+  const f = String(fact || '').trim().replace(/\s+/g, ' ');
+  if (!f) return false;
+  if (!memory.some(m => m.toLowerCase() === f.toLowerCase())) memory.push(f);
+  saveMemory();
+  return true;
 }
 
 /* ── tiny markdown, escaped first ───────────────────────────────────────── */
@@ -309,6 +330,31 @@ function runLocal(text) {
   }
   if (/^(\/new|new chat|clear chat)$/i.test(low)) { chat = []; saveChat(); render(); return { message: 'Fresh chat.' }; }
 
+  let m;
+  if ((m = t.match(/^remember (?:that )?(.+)$/i))) {
+    remember(m[1]);
+    return { message: 'Saved to memory: ' + m[1] + '. I will carry that into every chat on this phone.' };
+  }
+  if (/^what do you remember/i.test(low) || /^(my memory|memory)$/i.test(low)) {
+    return { message: memory.length
+      ? 'I remember ' + memory.length + ' thing' + (memory.length === 1 ? '' : 's') + ':\n' + memory.map(x => '• ' + x).join('\n')
+      : 'Nothing yet. Say "remember that my name is …" and I will keep it.' };
+  }
+  if (/^forget (everything|all|my memory)$/i.test(low)) {
+    memory = []; saveMemory();
+    return { message: 'Memory cleared. The chat history is still there — tap ＋ for a clean slate.' };
+  }
+  if ((m = t.match(/^learn (?:app )?(.+?)\s*=\s*([a-z][\w.]*)$/i))) {
+    const apps = taughtApps();
+    apps[m[1].trim().toLowerCase()] = m[2].trim();
+    try { localStorage.setItem('beast.apps', JSON.stringify(apps)); } catch (e) {}
+    return { message: 'Learned: ' + m[1].trim() + ' = ' + m[2].trim() + '. Try "open ' + m[1].trim() + '".' };
+  }
+  if (/^export (?:the )?(?:chat|history)$/i.test(low)) {
+    const ok = downloadFile('beast-ai-chat.json', JSON.stringify({ chat, memory }, null, 2), 'application/json');
+    return { message: ok ? 'Exported beast-ai-chat.json to your downloads (chat + memory).' : 'This browser refused the download.' };
+  }
+
   const it = Eng.ruleIntent(t);
   const now = new Date();
 
@@ -443,7 +489,7 @@ async function send() {
 
   busy = true; $('#send').disabled = true;
   const idx = push({ role: 'assistant', content: '', pending: true });
-  const history = chat.filter(m => !m.pending).slice(-12).map(m => {
+  const history = chat.filter(m => !m.pending).slice(-20).map(m => {
     if (m.image) {
       return { role: m.role, content: [
         { type: 'text', text: m.content },
@@ -452,8 +498,12 @@ async function send() {
     }
     return { role: m.role, content: m.content };
   });
+  const withMemory = memory.length
+    ? [{ role: 'system', content: 'Things this user asked you to remember. Use them naturally, do not recite them:\n- ' +
+        memory.join('\n- ') }].concat(history)
+    : history;
   try {
-    const { model, full } = await ask(history, partial => { chat[idx].content = partial; bump(idx); });
+    const { model, full } = await ask(withMemory, partial => { chat[idx].content = partial; bump(idx); });
     chat[idx].pending = false;
     chat[idx].content = (chat[idx].content || full || '').trim() || 'I got nothing back from the model.';
     chat[idx].model = model;
@@ -539,7 +589,7 @@ function micPaint() {
 }
 function buildRecog() {
   const r = new SR();
-  r.lang = localStorage.getItem('best.miclang') || navigator.language || 'en-US';
+  r.lang = localStorage.getItem('beastai.miclang') || navigator.language || 'en-US';
   r.continuous = true; r.interimResults = true; r.maxAlternatives = 1;
   r.onresult = e => {
     let fin = '', live = '';
@@ -591,6 +641,12 @@ $('#mic').onclick = () => {
   primeSpeech(); listening = true; recErrors = 0; heardCount = 0; micPaint(); restartRecog();
 };
 micPaint();
+
+$('#mchip').onclick = () => {
+  $('#box').value = 'what do you remember';
+  send();
+};
+paintMemory();
 
 /* ── due reminders ──────────────────────────────────────────────────────── */
 function tick() {
