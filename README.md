@@ -156,3 +156,24 @@ chmod 600 offline-assistant/config.json
 
 No licence file yet — it's your code, add one when you decide how you want to
 share it. (MIT is the usual choice for something like this.)
+
+## The live browser build
+
+`live/index.html` is a single self-contained page — the same rules engine, ported to
+JavaScript, no server needed. Open it directly, or use the hosted copy:
+
+    https://beast-assist-mubarakmohammedmash-4634.vercel.app
+
+`live/engine.js` holds the port of `rule_intent` / `parse_when` / `strip_time` /
+`tidy_title`; `live/build.py` inlines it into `live/index.html`. The port is checked
+against the Python original on 20 phrases (times, spans, titles and intents all match).
+
+What the browser build can and cannot do:
+
+| | phone/PC app | browser build |
+|---|---|---|
+| reminders, timers, alarms, notes | yes | yes (kept in browser storage) |
+| open a site | launches the app | opens the URL / searches |
+| call, SMS | dials, sends | `tel:` / `sms:` link |
+| email | real SMTP or Gmail | queued + `mailto:` link |
+| questions | local model | only if you connect one under "Brain" |
