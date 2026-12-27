@@ -47,6 +47,14 @@ to your other devices.
 | `fetch_url` | download a page or API and actually read it |
 | `search_web` | live web search, with the source named |
 
+**It runs what it builds, on the page** — when agent mode hands over a page or a script, the
+app mounts it right in the chat: the files are bundled into a single HTML string (`<link>` →
+inline `<style>`, `<script src>` → inline `<script>`) so it fetches **nothing** from the web,
+and it runs in a sandboxed frame (`allow-scripts allow-forms allow-modals allow-popups`, no
+`allow-same-origin`, so generated code cannot reach your chat, memory or vault key). Commands
+`localhost`, `run it`, `run that`, `preview` and `open the app` run the last thing built —
+offline, no model call. With nothing built it says so instead of searching the web.
+
 **Live facts, not guesses** — the server fetches exchange rates (USD/NGN and eight other
 pairs, both directions), crypto in USD and naira, weather for any city, the time anywhere,
 Wikipedia summaries and dated headlines, and hands them to the model with an instruction to
@@ -128,6 +136,9 @@ python3 live/build.py && node --check /tmp/extracted.js
 - **Images are never synced.** The vault holds text, actions and file names only.
 - **No shell on your phone.** Agent tools run server-side. Running commands on the device
   would mean handing a cloud model root; that is not wired up on purpose.
+- **"localhost" runs in the page, not on a server.** Built pages execute in a sandboxed frame
+  inside the app — they cannot touch your files or contacts, and there is no port to open. For
+  a real server on your own machine, run `node server.js`.
 - WhatsApp and friends launch by package name — that is the supported Android path, and it
   never sends you to the Play Store.
 
