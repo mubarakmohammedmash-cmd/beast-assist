@@ -63,9 +63,10 @@
 <header>
   <div class="brand"><img src="./crest-160.png" alt="Beast AI"> Beast <b>AI</b></div>
   <select id="route" title="Which model answers">
-    <option value="auto">Auto</option>
+    <option value="auto">Auto · smart</option>
     <option value="grok">Grok</option>
-    <option value="gemini">Gemini</option>
+    <option value="gemini">Gemini · fast</option>
+    <option value="deep">Deep · double-checked</option>
   </select>
   <span class="chip" id="vchip">🔊 <b id="vstate">voice on</b></span>
   <span class="chip" id="mchip">🧠 <b id="mcount">memory 0</b></span>
@@ -103,7 +104,7 @@
   <div class="thumb" id="thumb" style="display:none">
     <img id="thumbimg" alt="attachment"><span id="thumblabel"></span><button id="thumbx" title="Remove">✕</button>
   </div>
-  <div class="hint" id="hint">Grok &amp; Gemini answer; reminders, alarms and app launching run on the phone itself.</div>
+  <div class="hint" id="hint">Grok answers, with live facts; reminders, alarms and app launching run on the phone itself.</div>
 </footer>
 
 <script>/* rules engine — reminders, notes, timers, alarms, app intents. No network. */
@@ -711,7 +712,7 @@ async function ask(messages, onDelta) {
   const r = await fetch('/api/chat', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ route: $('#route').value, messages, stream: true }),
+    body: JSON.stringify({ route: $('#route').value, messages, stream: $('#route').value !== 'deep' }),
   });
   if (!r.ok) {
     let why = '';
@@ -753,6 +754,28 @@ async function ask(messages, onDelta) {
 
 /* ── send ───────────────────────────────────────────────────────────────── */
 let busy = false;
+/* ── learns durable facts from ordinary chat, without being asked ──────── */
+let learnTurn = 0;
+async function learnQuietly() {
+  learnTurn++;
+  if (learnTurn % 2 !== 0) return;              // every other exchange is enough
+  const recent = chat.filter(m => !m.pending).slice(-6).map(m => ({ role: m.role, content: m.content || '' }));
+  if (recent.filter(m => m.role === 'user').length < 1) return;
+  try {
+    const r = await fetch('/api/remember', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ messages: recent }),
+    });
+    if (!r.ok) return;
+    const j = await r.json();
+    const fresh = (j.facts || []).filter(f =>
+      !memory.some(m => m.toLowerCase() === String(f).toLowerCase()));
+    if (!fresh.length) return;
+    fresh.forEach(f => remember(f));
+    addRowHint('Noted for later: ' + fresh.slice(0, 3).join(' \u00b7 '));
+  } catch (e) {}
+}
+
 async function send() {
   if (busy) return;
   const text = $('#box').value.trim();
@@ -774,7 +797,7 @@ async function send() {
 
   busy = true; $('#send').disabled = true;
   const idx = push({ role: 'assistant', content: '', pending: true });
-  const history = chat.filter(m => !m.pending).slice(-20).map(m => {
+  const history = chat.filter(m => !m.pending).slice(-26).map(m => {
     if (m.image) {
       return { role: m.role, content: [
         { type: 'text', text: m.content },
@@ -791,6 +814,7 @@ async function send() {
     chat[idx].model = model;
     saveChat(); render();
     speak(chat[idx].content);
+    learnQuietly();
   } catch (e) {
     chat[idx].pending = false;
     chat[idx].content = 'That did not go through: ' + e.message +
