@@ -452,6 +452,7 @@ function speak(text, force){
     const want = $('#voice').value;
     if (want){ const v = speechSynthesis.getVoices().find(v => v.name === want); if (v) u.voice = v; }
     u.rate = preset.rate; u.pitch = preset.pitch;
+    lastSpoken = text;
     speakingNow = true;
     if (listening && recog) { try { recog.stop(); } catch (e) {} }
     const resume = () => {
@@ -469,6 +470,26 @@ $('#vtest').onclick = testVoice;
 
 // ── mic: a session that keeps listening, not one command per tap ───────────
 // (Chrome still transcribes via Google, so this needs a connection.)
+// Ignore what the mic hears when that is our own voice coming out of the speaker,
+// or a duplicate of the command that just ran.
+let lastSpoken = '', lastHeard = '', lastHeardAt = 0;
+const norm = s => String(s || '').toLowerCase().replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim();
+function isEcho(txt) {
+  const t = norm(txt);
+  if (!t) return true;
+  const now = Date.now();
+  if (t === lastHeard && now - lastHeardAt < 2500) return true;   // double-tap of the same words
+  const spoken = norm(lastSpoken);
+  if (spoken) {
+    const words = t.split(' ').filter(w => w.length > 3);
+    if (words.length) {
+      const hit = words.filter(w => spoken.includes(w)).length;
+      if (hit / words.length >= 0.7) return true;                 // it is echoing the reply
+    }
+  }
+  return false;
+}
+
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 let listening = false, recog = null, recErrors = 0, speakingNow = false, resumeTimer = null;
 
@@ -499,6 +520,8 @@ function startListening(){
       if (e.results[i].isFinal) txt += e.results[i][0].transcript;
     txt = txt.trim();
     if (!txt) return;
+    if (isEcho(txt)) return;                 // our own voice, or a repeat
+    lastHeard = norm(txt); lastHeardAt = Date.now();
     recErrors = 0;
     $('#cmd').value = txt;
     run();
@@ -519,7 +542,7 @@ function startListening(){
     resumeTimer = setTimeout(() => {
       if (!listening || speakingNow) return;
       try { recog.start(); } catch (e) {}
-    }, 350);
+    }, 900);   // let the speaker go quiet first, or it transcribes itself
   };
   try { recog.start(); } catch (e) { stopListening('Could not start the mic.'); }
 }
@@ -541,7 +564,7 @@ function addRow(r){
   const log = $('#log'); if (log.querySelector('.empty')) log.innerHTML='';
   log.prepend(div);
   while (log.children.length > 30) log.lastChild.remove();
-  if (r.ok && !fail) speak(r.message);
+  if (r.ok && !fail && !r._user) speak(r.message);   // never read the user's words back
 }
 
 async function run(){

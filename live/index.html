@@ -415,6 +415,7 @@ function speak(text, force) {
     const want = $('#voice').value;
     if (want) { const v = speechSynthesis.getVoices().find(v => v.name === want); if (v) u.voice = v; }
     u.rate = preset.rate; u.pitch = preset.pitch;
+    lastSpoken = text;
     speakingNow = true;
     if (listening && recog) { try { recog.stop(); } catch (e) {} }
     const resume = () => {
@@ -545,10 +546,11 @@ function findPkg(key) {
 }
 const isAndroid = () => /Android/i.test(navigator.userAgent || '');
 function intentUrl(pkg) {
-  const fallback = encodeURIComponent('https://play.google.com/store/apps/details?id=' + pkg);
+  // No S.browser_fallback_url on purpose: with one, a refused intent dumps you
+  // in the Play Store, which looks like "it went to the store instead of the app".
   return 'intent://#Intent;action=android.intent.action.MAIN;' +
          'category=android.intent.category.LAUNCHER;package=' + pkg + ';' +
-         'launchFlags=0x10000000;S.browser_fallback_url=' + fallback + ';end';
+         'launchFlags=0x10000000;end';
 }
 function playUrl(pkg) { return 'https://play.google.com/store/apps/details?id=' + pkg; }
 
@@ -584,8 +586,10 @@ function runText(text) {
       if (isAndroid()) {
         const url = intentUrl(t.pkg);
         try { window.location.href = url; } catch (e) {}
-        return { ok: true, message: 'Opening ' + label + ' — if nothing happens it is not installed, ' +
-                                    'and Android will offer the Play Store instead.', url: playUrl(t.pkg) };
+        return { ok: true, message: 'Asked Android to open ' + label + '. If nothing opened, the ' +
+                                    'browser refused to hand off — Chrome is not allowed to launch ' +
+                                    'installed apps from a web page. The phone build can do it for ' +
+                                    'real; there, "open ' + label + '" launches it.', url: playUrl(t.pkg) };
       }
       const p = playUrl(t.pkg);
       window.open(p, '_blank', 'noopener');
@@ -666,7 +670,7 @@ function addRow(r) {
   const log = $('#log'); if (log.querySelector('.empty')) log.innerHTML = '';
   log.prepend(div);
   while (log.children.length > 40) log.lastChild.remove();
-  if (r.ok) speak(r.message);
+  if (r.ok && !r._user) speak(r.message);        // never read the user's words back
 }
 
 async function run() {
@@ -701,6 +705,26 @@ document.querySelectorAll('.hint code').forEach(c => {
 });
 
 // ── mic: a session that keeps listening, not one command per tap ───────────
+// Ignore what the mic hears when that is our own voice coming out of the speaker,
+// or a duplicate of the command that just ran.
+let lastSpoken = '', lastHeard = '', lastHeardAt = 0;
+const norm = s => String(s || '').toLowerCase().replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim();
+function isEcho(txt) {
+  const t = norm(txt);
+  if (!t) return true;
+  const now = Date.now();
+  if (t === lastHeard && now - lastHeardAt < 2500) return true;   // double-tap of the same words
+  const spoken = norm(lastSpoken);
+  if (spoken) {
+    const words = t.split(' ').filter(w => w.length > 3);
+    if (words.length) {
+      const hit = words.filter(w => spoken.includes(w)).length;
+      if (hit / words.length >= 0.7) return true;                 // it is echoing the reply
+    }
+  }
+  return false;
+}
+
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 let listening = false, recog = null, recErrors = 0, speakingNow = false, resumeTimer = null;
 
@@ -730,6 +754,8 @@ function startListening() {
       if (e.results[i].isFinal) txt += e.results[i][0].transcript;
     txt = txt.trim();
     if (!txt) return;
+    if (isEcho(txt)) return;                 // our own voice, or a repeat
+    lastHeard = norm(txt); lastHeardAt = Date.now();
     recErrors = 0;
     $('#cmd').value = txt;
     run();
@@ -750,7 +776,7 @@ function startListening() {
     resumeTimer = setTimeout(() => {
       if (!listening || speakingNow) return;
       try { recog.start(); } catch (e) {}
-    }, 350);
+    }, 900);   // let the speaker go quiet first, or it transcribes itself
   };
   try { recog.start(); } catch (e) { stopListening('Could not start the mic.'); }
 }
