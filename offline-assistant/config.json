@@ -1,0 +1,70 @@
+{
+  "_comment": "Everything here is optional - assistant.py has defaults. Run voice-picker.sh to set the voice, run it again any time to change it.",
+  "upstream": "http://127.0.0.1:8080/v1/chat/completions",
+  "model": "local",
+  "prefer_online": false,
+  "upstream_online": "",
+  "online_model": "",
+  "online_api_key": "",
+  "online_probe": [
+    "1.1.1.1:53",
+    "smtp.gmail.com:587"
+  ],
+  "online_probe_timeout": 4,
+  "online_probe_cache_seconds": 15,
+  "macrodroid": "http://127.0.0.1:8090",
+  "dispatch": "macro",
+  "fallback_to_am": true,
+  "confirm": [
+    "call",
+    "sms",
+    "email"
+  ],
+  "auto_confirm": false,
+  "speak": false,
+  "tts_backend": "android",
+  "tts_preset": "calm",
+  "tts_language": "en",
+  "tts_rate": 1.0,
+  "tts_pitch": 1.0,
+  "tts_max_chars": 320,
+  "tts_engine": "",
+  "tts_voice": "",
+  "piper_bin": "",
+  "piper_voice": "",
+  "piper_voices_dir": "piper-voices",
+  "tts_presets": {
+    "calm": {
+      "rate": 0.95,
+      "pitch": 1.0
+    },
+    "bright": {
+      "rate": 1.05,
+      "pitch": 1.2
+    },
+    "deep": {
+      "rate": 0.9,
+      "pitch": 0.8
+    },
+    "brisk": {
+      "rate": 1.2,
+      "pitch": 1.05
+    }
+  },
+  "apps_file": "apps.json",
+  "apps_index": "apps_index.json",
+  "web_shortcuts": {},
+  "smtp": {
+    "host": "smtp.gmail.com",
+    "port": 587,
+    "security": "starttls",
+    "user": "",
+    "password": "",
+    "from": ""
+  },
+  "outbox_dir": "outbox",
+  "notes_file": "notes.md",
+  "log_file": "assistant.log",
+  "max_llm_tokens": 220,
+  "timeout_seconds": 45
+}

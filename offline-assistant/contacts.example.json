@@ -1,0 +1,7 @@
+{
+  "_comment": "Copy this file to contacts.json and replace with your real numbers. Keys are what you say: 'call chidi'. E.164 format (+234...) works best.",
+  "chidi": "+2348012345678",
+  "ada": "+2348098765432",
+  "mum": "+2348011112222",
+  "boss": "+2348033334444"
+}

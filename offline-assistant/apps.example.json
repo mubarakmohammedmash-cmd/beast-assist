@@ -1,0 +1,14 @@
+{
+  "_comment": "Copy to apps.json. 'apps' maps what you SAY to Android package names. 'web' is for anything that is really a URL - including code-server or VS Code running inside Termux. Run `python assistant.py --apps` to see what's installed.",
+  "apps": {
+    "code": "com.microsoft.vscode",
+    "vs code": "com.microsoft.vscode",
+    "youtube": "com.google.android.youtube",
+    "whatsapp": "com.whatsapp",
+    "termux": "com.termux"
+  },
+  "web": {
+    "code server": "http://127.0.0.1:8000",
+    "my dashboard": "http://192.168.1.50:3000"
+  }
+}

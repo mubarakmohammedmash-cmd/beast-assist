@@ -1,0 +1,30 @@
+# ── generated / runtime state ────────────────────────────────────────────────
+__pycache__/
+*.pyc
+offline-runtime/logs/
+offline-runtime/run/
+offline-runtime/deferred/
+offline-assistant/outbox/
+offline-assistant/notes.md
+offline-assistant/assistant.log
+offline-assistant/replies.log
+offline-autoreply/replies.log
+offline-assistant/apps_index.json
+offline-autoreply/llama.log
+
+# ── personal, not for a public repo ─────────────────────────────────────────
+offline-assistant/contacts.json
+offline-assistant/apps.json
+offline-assistant/piper-voices/
+*.gguf
+*.onnx
+
+# ── credentials ─────────────────────────────────────────────────────────────
+# config.json ships with EMPTY credential fields. Once you fill in your SMTP
+# App Password, stop tracking the file so you can't commit it by accident:
+#   git update-index --assume-unchanged offline-assistant/config.json
+#   chmod 600 offline-assistant/config.json
+offline-assistant/config.local.json
+offline-runtime/online-sync.json
+.env
+*.pem

@@ -1,0 +1,131 @@
+# Beast Assist
+
+An AI assistant that runs entirely on your Android phone. No cloud, no API keys,
+no subscription — it calls people, sets alarms, books appointments, replies to
+your messages, sends email when you get signal back, and answers questions.
+Works in airplane mode, except for the things that physically can't.
+
+Built for real Nigerian conditions: patchy data, power cuts, and phone plans
+where every megabyte counts.
+
+```
+        you speak or type
+                │
+                ▼
+   whisper.cpp (local)  ──►  assistant.py  ──►  local 3B model
+                                │  rules first, model second
+                                ▼
+      ┌──────────────┬───────────────┬──────────────┬─────────────┐
+      ▼              ▼               ▼              ▼             ▼
+ Android intents  MacroDroid    email outbox    notes.md    app launch
+ (alarm, timer,   (call, SMS,   (sends when                 (open any
+  calendar)        calendar)     online again)                app/URL)
+```
+
+## What's in the repo
+
+| Folder | What it is | Start here |
+|---|---|---|
+| `offline-assistant/` | The assistant itself: commands, voice in, voice out, app launching | [README](offline-assistant/README.md) |
+| `offline-autoreply/` | Answers your WhatsApp/Telegram messages while you're away | [README](offline-autoreply/README.md) |
+| `offline-runtime/` | One command that boots everything and keeps it alive | [README](offline-runtime/README.md) · [ONLINE.md](offline-runtime/ONLINE.md) |
+
+## Install order
+
+```bash
+# 1. Termux, from F-Droid or GitHub releases — NOT the Play Store
+pkg install llama-cpp python curl git
+
+# 2. Put a model on the phone (3B Q4 for 8 GB RAM, 1.5B for 4-6 GB)
+mkdir -p ~/models
+curl -L -o ~/models/model.gguf \
+  "https://huggingface.co/bartowski/Qwen2.5-3B-Instruct-GGUF/resolve/main/Qwen2.5-3B-Instruct-Q4_K_M.gguf"
+
+# 3. Clone and configure
+git clone https://github.com/mubarakmohammedmash-cmd/beast-assist.git
+cd beast-assist
+cp offline-assistant/contacts.example.json offline-assistant/contacts.json
+cp offline-assistant/apps.example.json offline-assistant/apps.json
+nano offline-runtime/config.env          # set MODEL= to your .gguf
+
+# 4. Boot it
+bash offline-runtime/start-all.sh --verify
+```
+
+Then, to make it yours:
+
+```bash
+cd offline-assistant
+bash voice-picker.sh                       # choose how it sounds
+python assistant.py "call Chidi" --yes
+python assistant.py "remind me to take my drugs at 9pm" --speak
+bash voice.sh                              # talk to it
+```
+
+Boot autostart, MacroDroid wiring, and the online sync are in the runtime docs.
+
+## What it can do
+
+| Say | Does |
+|---|---|
+| `call Chidi` | dials (or opens the dialer, one tap) |
+| `text Ada saying I'm on my way` | sends SMS |
+| `remind me to take my drugs at 9pm` | calendar reminder |
+| `appointment with the dentist on tuesday at 11am` | calendar event |
+| `set alarm for 5:45am` / `set a timer for 10 minutes` | Clock |
+| `open vscode` / `go to youtube` | launches the app |
+| `open google.com` | browser |
+| `email the report to boss@work.com` | queued, sends itself when online |
+| `note buy milk` | appends to `notes.md` |
+| `what is the capital of Kenya` | answered locally |
+| `--speak` on any of the above | says it out loud |
+| `--say "hello"` | just talks |
+
+## The honest limits
+
+Being straight about this is part of the design, not a disclaimer bolted on:
+
+- **Offline means offline.** Email and WhatsApp cannot be sent without a
+  connection — there is no local trick around SMTP. Email is queued and sent
+  automatically the moment a connection returns. Everything else works with the
+  radio off.
+- **A 3B model is a 3B model.** Fine at routing commands and short answers, vague
+  on hard questions. That's the trade for zero data cost. A cloud model is
+  optional and opt-in.
+- **Time parsing is deterministic, not AI.** "At 7pm", "in 20 minutes", "on
+  tuesday" are parsed with regex, because a small model being wrong about your
+  6am alarm is unacceptable. The model handles the fuzzy parts only.
+- **Calendar is write-only** from Termux. Reminders work (MacroDroid reads the
+  calendar); "what's my next appointment?" does not.
+- **Wi-Fi/Bluetooth toggling** is restricted by Android itself. No AI changes
+  that.
+- **No voice cloning.** The assistant speaks in a selectable voice; it does not
+  imitate yours. That needs a GPU training pipeline, not a phone.
+- **Launching an app works; driving it does not.** No screen-reading automation.
+
+## Privacy
+
+- Inference happens on the device. Nothing is logged to anyone.
+- The auto-replier **never** uses the cloud, even if the online brain is on —
+  other people's messages stay on your phone.
+- The one credential is your SMTP App Password, stored in
+  `offline-assistant/config.json` for sending queued mail. See below.
+
+**If you fill in SMTP credentials**, stop git from tracking that file:
+
+```bash
+git update-index --assume-unchanged offline-assistant/config.json
+chmod 600 offline-assistant/config.json
+```
+
+## Requirements
+
+- Android 8+ (64-bit arm64), Termux from F-Droid
+- 8 GB RAM for a 3B model; 4–6 GB works with 1.5B
+- ~3 GB storage for the model, more for whisper
+- No root, no Google services, no account
+
+## Licence
+
+No licence file yet — it's your code, add one when you decide how you want to
+share it. (MIT is the usual choice for something like this.)
