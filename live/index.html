@@ -90,6 +90,16 @@
       <code>open youtube</code> · <code>email the report to boss@work.com</code>
     </div>
     <div class="hint" id="micnote" style="color:var(--acc);margin-top:6px"></div>
+    <div class="hint" style="margin-top:6px">
+      Nothing happening when you talk? <a href="#" id="diagshow">Open mic diagnostics</a>
+      — it reports what Chrome is actually doing, with no guessing.
+    </div>
+  </div>
+
+  <div class="card" id="diagcard" style="display:none">
+    <h2>Mic diagnostics <button class="ghost" id="diagtest" style="float:right;margin-top:-6px">test mic again</button></h2>
+    <div id="diagbody" style="white-space:pre-wrap;word-break:break-word;
+         font:12px ui-monospace,SFMono-Regular,monospace;color:var(--dim);line-height:1.6"></div>
   </div>
 
   <div class="card">
@@ -761,7 +771,76 @@ function isEcho(txt) {
 
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 let listening = false, recog = null, recErrors = 0, speakingNow = false, resumeTimer = null;
-let heardCount = 0, micProblem = '', micLang = 'en-US';
+let heardCount = 0, micProblem = '', micLang = 'en-US', diagShown = false;
+
+/* ── diagnostics: say what the phone is really doing, never guess ─────────── */
+const diagLines = [];
+function dlog(msg) {
+  diagLines.push(new Date().toTimeString().slice(0, 8) + '  ' + msg);
+  if (diagLines.length > 60) diagLines.shift();
+  const el = $('#diagbody');
+  if (el) el.textContent = diagLines.join('\n');
+}
+function showDiag() {
+  diagShown = true;
+  $('#diagcard').style.display = '';
+  if (!diagLines.length) dlog('tap "test mic again" to run the checks');
+}
+$('#diagshow').onclick = e => { e.preventDefault(); showDiag(); runMicTest(); };
+$('#diagtest').onclick = () => runMicTest();
+
+let micTestBusy = false;
+async function runMicTest() {
+  if (micTestBusy) return;
+  micTestBusy = true;
+  showDiag();
+  dlog('— mic test —');
+  dlog('page: ' + location.origin + (window.isSecureContext === false ? ' \u2014 NOT a secure page, Chrome blocks the mic here' : ''));
+  if (/FBAN|FBAV|Instagram|WhatsApp|Snapchat|Line\//i.test(navigator.userAgent))
+    dlog('opened inside another app\u2019s browser \u2014 speech will not work there. Open the link in Chrome itself.');
+  dlog('speech API: ' + (SR ? 'present' : 'MISSING in this browser \u2014 use Chrome, or type instead'));
+  dlog('language: ' + micLang + ' · screen: ' + (window.screen ? screen.width + 'x' + screen.height : '?'));
+  dlog('browser: ' + navigator.userAgent.slice(0, 90));
+  try {
+    if (navigator.permissions && navigator.permissions.query) {
+      const st = await navigator.permissions.query({ name: 'microphone' });
+      dlog('microphone permission: ' + st.state + (st.state === 'denied' ? '  ← this is the problem: allow it in the address bar' : ''));
+    }
+  } catch (e) { dlog('microphone permission: unknown (' + (e && e.name) + ')'); }
+
+  // Ask for the mic directly: this proves whether sound is reaching the page at all.
+  try {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { dlog('getUserMedia: missing'); micTestBusy = false; return; }
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const track = stream.getAudioTracks()[0];
+    dlog('mic opened: ' + (track ? (track.label || 'a track') : 'no audio track'));
+    let peak = 0;
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (AC) {
+      const ac = new AC(), src = ac.createMediaStreamSource(stream), an = ac.createAnalyser();
+      an.fftSize = 1024; src.connect(an);
+      const buf = new Float32Array(an.fftSize), t0 = Date.now();
+      while (Date.now() - t0 < 1500) {
+        an.getFloatTimeDomainData(buf);
+        let m = 0;
+        for (let i = 0; i < buf.length; i++) { const v = Math.abs(buf[i]); if (v > m) m = v; }
+        if (m > peak) peak = m;
+        await new Promise(r => setTimeout(r, 50));
+      }
+      try { ac.close(); } catch (e) {}
+      dlog(peak > 0.01
+        ? 'audio reaching the page: yes (peak ' + peak.toFixed(3) + ')'
+        : 'audio reaching the page: NONE (peak ' + peak.toFixed(3) + ') — nothing is being captured');
+    } else {
+      dlog('AudioContext not available, cannot measure the level');
+    }
+    stream.getTracks().forEach(t => t.stop());
+  } catch (e) {
+    dlog('getUserMedia failed: ' + ((e && e.name) || 'error') + ' — ' + ((e && e.message) || ''));
+    dlog('→ if it says NotAllowedError, Chrome has the mic blocked for this site: tap the padlock → Permissions → Microphone → Allow');
+  }
+  micTestBusy = false;
+}
 
 function micPaint(problem) {
   const b = $('#mic');
@@ -780,15 +859,26 @@ function buildRecog() {
   const r = new SR();
   r.lang = micLang;
   r.continuous = true;
-  r.interimResults = false;
+  r.interimResults = true;          // shows words as they arrive, so silence is visible
   r.maxAlternatives = 1;
-  r.onstart = () => { micProblem = ''; if (listening) micPaint(); };
+  r.onstart = () => { micProblem = ''; if (listening) micPaint(); dlog('recognition started (lang ' + micLang + ')'); };
+  r.onaudiostart = () => dlog('mic opened by Chrome');
+  r.onsoundstart = () => { soundSeen = true; dlog('sound detected'); };
+  r.onspeechstart = () => dlog('speech detected');
+  r.onspeechend = () => dlog('speech ended');
+  r.onnomatch = () => dlog('Chrome heard something but could not make words of it');
   r.onresult = e => {
-    let txt = '';
-    for (let i = e.resultIndex; i < e.results.length; i++)
-      if (e.results[i].isFinal) txt += e.results[i][0].transcript;
+    soundSeen = true;
+    let txt = '', live = '';
+    for (let i = e.resultIndex; i < e.results.length; i++) {
+      const res = e.results[i];
+      if (res.isFinal) txt += res[0].transcript; else live += res[0].transcript;
+    }
+    if (live.trim() && listening) $('#micnote').textContent = 'hearing: \u201c' + live.trim().slice(0, 70) + '\u201d';
+    if (live.trim()) dlog('interim: ' + live.trim().slice(0, 70));
     txt = txt.trim();
     if (!txt) return;
+    dlog('final: ' + txt);
     const n = norm(txt);
     if (n === lastHeard && Date.now() - lastHeardAt < 5000) return;   // same words, same breath
     if (isEcho(txt)) return;                                         // our own voice
@@ -800,6 +890,7 @@ function buildRecog() {
   };
   r.onerror = e => {
     const err = (e && e.error) || 'error';
+    dlog('error: ' + err + ((e && e.message) ? ' — ' + e.message : ''));
     if (err === 'no-speech' || err === 'aborted') { micPaint(); return; }      // onend will restart
     if (err === 'language-not-supported' && micLang !== 'en-US') {
       micLang = 'en-US';
@@ -815,7 +906,7 @@ function buildRecog() {
     micPaint('mic said: ' + err);
     if (recErrors >= 4) stopListening('Mic keeps failing (' + err + '). Tap \u{1F3A4} to try again.');
   };
-  r.onend = () => { if (listening && !speakingNow) scheduleRestart(); };   // Chrome ends sessions on its own
+  r.onend = () => { dlog('recognition ended'); if (listening && !speakingNow) scheduleRestart(); };
   return r;
 }
 
@@ -831,13 +922,21 @@ function scheduleRestart(delay) {
   if (!listening) return;
   resumeTimer = setTimeout(restartRecog, delay == null ? 600 : delay);
 }
+let soundSeen = false;
+const heardSilence = () => soundSeen;
 function startListening() {
   if (!SR) { addRow({ ok: false, message: 'This browser has no speech recognition. Type instead.' }); return; }
   primeSpeech();                    // a mic tap is our one guaranteed gesture; unlock TTS with it
-  listening = true; recErrors = 0; heardCount = 0; micProblem = '';
+  listening = true; recErrors = 0; heardCount = 0; micProblem = ''; soundSeen = false;
   micLang = localStorage.getItem('beast.miclang') || navigator.language || 'en-US';
   micPaint();
   restartRecog();
+  // A mic that never captures is the one failure people cannot see, so check the
+  // audio path for real (getUserMedia + level meter) instead of trusting it blindly.
+  setTimeout(() => { if (listening && !diagShown) runMicTest(); }, 400);
+  setTimeout(() => {
+    if (listening && !heardSilence()) micPaint('Chrome has not captured any sound yet — open mic diagnostics');
+  }, 4000);
 }
 function stopListening(msg) {
   listening = false; micProblem = '';
