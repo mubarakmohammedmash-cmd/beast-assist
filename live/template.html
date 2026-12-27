@@ -1110,8 +1110,18 @@ function runLocal(text) {
      plus "run it", "preview", "start a server". These never reach the model: the app runs
      pages itself, and a phone has no terminal to be told about. */
   const sq = low.replace(/[\s\-_.:!?"'()]+/g, '');
-  const asksLocal = /localhost|127001|local(host|server|hosting|site|build)/.test(sq);
+  /* A phone has no terminal and this app has no port. Anything that names a terminal, a port,
+     python -m http.server or npm/node server.js — or asks how to run/serve/test/preview a page —
+     is answered here, so the model never gets a chance to send the user to a terminal. */
+  const namesTool = /localhost|127001|local(host|server|hosting|site|build)|httpserver|python(m|httpserver|3m)|npm(start|run|init|dev)|nodeserverjs|nodeserver/.test(sq) ||
+                    /terminal|commandline|commandprompt|powershell|cmdexe|shellscript|serve\d{2,5}|port\d{2,5}|(what|which|open|use|need|is|the)port|portnumber|(^|\D)(3000|5000|8000|8080|8888)(\D|$)/.test(sq);
+  const webCtx = /page|site|website|html|build|localhost|server|project|code/.test(sq);
+  const runVerb = /run|serve|host|preview|test|see|view|open|show|start|launch|deploy|publish/.test(sq);
+  const howTo = /^(how|where|can|what|which|do)/.test(sq) || /howdoi|wheredoi|whatdo|howcan|howto|isthereaway/.test(sq);
+  const asksHowToRun = howTo && runVerb && webCtx;
+  const shortHow = /^(how|where)(do|can)?(i)?(run|test|see|view|preview|open|start|launch|host|serve)(it|this|that|thepage|theapp|thesite)?$/.test(sq);
   const asksRun = /^(run|start|serve|host|preview|show|open)(it|that|this|theapp|thepage|thesite|theserver)?$/.test(sq);
+  const asksLocal = namesTool || asksHowToRun || shortHow;
   if (asksLocal || asksRun) {
     const built = [...chat].reverse().find(m => (m.files || []).some(f => runnable(f) && (f.content || '')));
     if (built) {

@@ -293,6 +293,9 @@ function composerPrompt(live, hasLiveNumbers) {
     '9. If the user is wrong, say so plainly and kindly, then give the right version.',
     '10. This is an app on a phone, not a computer: never tell the user to open a terminal, install Python or Node, ' +
     'run python -m http.server, start a server, or visit localhost. Pages you write run inside this app already. ' +
+    'If they mention localhost, local host, a port, a terminal, python, npm, or ask how to run, serve, host, test, ' +
+    'preview or open a page you built, answer in one line only: it runs inside this app, tap the run button on the file ' +
+    'card — no terminal, no port, no install. Do not name a single command. ' +
     'Only mention a PC if they ask about their PC, and then name server.js in the repo.',
     '11. Never scold or show impatience — no "Seriously?", "as I said", "I have told you already". If they ask again, ' +
     'answer again, shorter and plainer than last time. Repeated questions mean the last answer was not clear enough.',
