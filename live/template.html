@@ -420,6 +420,32 @@ function addReminder(title, when, kind) {
   return r;
 }
 
+const CHAT = [
+  [/^(hi|hey|hello|yo|hola|good (morning|afternoon|evening)|how far|wetin dey)\b/i,
+   () => 'Hello. I work offline: reminders, notes, timers and links. What do you need?'],
+  [/^(thanks|thank you|well done|nice|good job)\b/i, () => 'Anytime.'],
+  [/^how are you\b/i, () => 'Running. Everything here is on your device \u2014 ask me something.'],
+  [/^(what can you do|what do you do|help|commands|what else)\b/i,
+   () => 'Try: remind me to take my drugs at 9pm. Note buy milk. Timer for 20 minutes. Open youtube.'],
+  [/^(ok|okay|cool|alright)\b/i, () => 'Ready.'],
+];
+function smallTalk(text) {
+  const t = (text || '').trim();
+  if (/^(stop|stop listening|quiet|shut up)\b/i.test(t)) {
+    if (listening) { stopListening(); return { ok: true, message: 'Stopped listening. Tap the mic when you want me again.' }; }
+    return { ok: true, message: 'Not listening.' };
+  }
+  if (/^(stop|halt|cancel)\s+(the\s+)?(timer|reminder|alarm)/i.test(t)) {
+    const live = S.reminders.filter(r => !r.done);
+    if (!live.length) return { ok: false, message: 'Nothing to cancel.' };
+    const last = live[live.length - 1];
+    last.done = true; save(); renderReminders();
+    return { ok: true, message: 'Cancelled: ' + last.title };
+  }
+  for (const [re, say] of CHAT) if (re.test(t)) return { ok: true, message: say() };
+  return null;
+}
+
 function runText(text) {
   const it = Eng.ruleIntent(text);
   const now = new Date();
@@ -492,6 +518,9 @@ function runText(text) {
     return { ok: true, message: 'Noted: ' + n };
   }
 
+  const chat = smallTalk(text);
+  if (chat) return chat;
+
   return null;    // needs the brain
 }
 
@@ -514,7 +543,7 @@ function addRow(r) {
   const log = $('#log'); if (log.querySelector('.empty')) log.innerHTML = '';
   log.prepend(div);
   while (log.children.length > 40) log.lastChild.remove();
-  if (r.ok && !r._user) speak(r.message);        // never read the user's words back
+  if (!r._user) speak(r.message);               // always answer out loud; never the user's own words
 }
 
 async function run(fromMic) {
@@ -528,8 +557,8 @@ async function run(fromMic) {
     if (!BRAIN().url) {
       res = {
         ok: false,
-        message: 'That one needs a model and none is connected here. Rules (reminders, notes, '
-                 + 'timers, links) still work; paste a model URL under "Brain" for real answers.',
+        message: 'No model is connected, so I only do rules: reminders, notes, timers, links ' +
+                 'and opening apps. Add a model URL under "Brain" for real answers.',
       };
     } else {
       try { res = { ok: true, message: await askBrain(text) }; }
@@ -589,6 +618,15 @@ async function runMicTest() {
   if (micTestBusy) return;
   micTestBusy = true;
   showDiag();
+  // Recognition keeps the microphone to itself: measuring levels while it runs reads pure
+  // silence and looks like a dead mic. So stop it, measure, then listen again.
+  const wasListening = listening;
+  if (wasListening) {
+    listening = false;
+    clearTimeout(resumeTimer);
+    if (recog) { try { recog.onend = null; recog.onerror = null; recog.abort(); } catch (e) {} recog = null; }
+    micPaint();
+  }
   dlog('— mic test —');
   dlog('page: ' + location.origin + (window.isSecureContext === false ? ' \u2014 NOT a secure page, Chrome blocks the mic here' : ''));
   if (/FBAN|FBAV|Instagram|WhatsApp|Snapchat|Line\//i.test(navigator.userAgent))
@@ -634,6 +672,7 @@ async function runMicTest() {
     dlog('getUserMedia failed: ' + ((e && e.name) || 'error') + ' — ' + ((e && e.message) || ''));
     dlog('→ if it says NotAllowedError, Chrome has the mic blocked for this site: tap the padlock → Permissions → Microphone → Allow');
   }
+  if (wasListening) { listening = true; micPaint(); restartRecog(); }
   micTestBusy = false;
 }
 
@@ -728,9 +767,8 @@ function startListening() {
   restartRecog();
   // A mic that never captures is the one failure people cannot see, so check the
   // audio path for real (getUserMedia + level meter) instead of trusting it blindly.
-  setTimeout(() => { if (listening && !diagShown) runMicTest(); }, 400);
   setTimeout(() => {
-    if (listening && !heardSilence()) micPaint('Chrome has not captured any sound yet — open mic diagnostics');
+    if (listening && !heardSilence()) micPaint('Chrome has not picked up any sound yet \u2014 try "Open mic diagnostics"');
   }, 4000);
 }
 function stopListening(msg) {
