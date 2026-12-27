@@ -278,14 +278,29 @@ PAGE = r"""<!DOCTYPE html>
   .empty{color:var(--dim);font-size:14px;padding:6px 0}
   select{background:#0e141b;color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px 10px;font-size:13px}
   label.sw{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--dim);cursor:pointer}
+  .mic{background:#0e141b;border:1px solid var(--line);color:var(--txt);padding:0 14px;font-size:18px}
+  .mic.rec{border-color:var(--bad);color:var(--bad);animation:pulse 1s infinite}
+  @keyframes pulse{50%{opacity:.45}}
+  .vgrid{display:flex;flex-wrap:wrap;gap:14px;align-items:center}
+  .vbig{display:flex;align-items:center;gap:10px;font-size:15px;color:var(--txt);cursor:pointer;
+        border:1px solid var(--line);border-radius:10px;padding:10px 14px;background:#0e141b}
+  .vbig input{width:18px;height:18px;accent-color:var(--acc);cursor:pointer}
+  .vbig b{font-weight:600}
+  .presets{display:flex;gap:7px;flex-wrap:wrap}
+  .preset{background:transparent;color:var(--dim);border:1px solid var(--line);border-radius:999px;
+          padding:7px 13px;font-size:13px;font-weight:500;cursor:pointer}
+  .preset.sel{background:var(--acc);color:#04121f;border-color:var(--acc);font-weight:700}
+  .spk{background:transparent;border:0;color:var(--dim);cursor:pointer;padding:0 4px;font-size:14px;flex:none}
+  .spk:hover{color:var(--acc)}
+  .vnote{color:var(--dim);font-size:12px;margin-top:10px}
+  .vnote b{color:var(--warn);font-weight:600}
 </style></head><body>
 <header>
   <h1>Beast <span>Assist</span></h1>
   <span class="chip" id="mchip"><span class="dot off" id="mdot"></span><b id="mtxt">model</b></span>
   <span class="chip" id="qchip">queue <b id="qnum">0</b></span>
   <span style="flex:1"></span>
-  <label class="sw"><input type="checkbox" id="speak"> speak replies</label>
-  <select id="voice"><option value="">default voice</option></select>
+  <span class="chip" id="vchip">🔊 <b id="vstate">voice off</b></span>
 </header>
 <main>
   <div id="due"></div>
@@ -294,12 +309,28 @@ PAGE = r"""<!DOCTYPE html>
     <div class="say">
       <input type="text" id="cmd" placeholder="call Chidi · remind me to take my drugs at 9pm · open google.com"
              autocomplete="off" autofocus>
+      <button class="mic" id="mic" title="Speak instead of typing">🎤</button>
       <button id="go">Run</button>
     </div>
     <div class="hint">
       Try: <code>remind me to check the pot in 20 minutes</code> ·
       <code>note buy milk</code> · <code>appointment with the dentist on tuesday at 11am</code> ·
       <code>what is a sinking fund</code>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Voice</h2>
+    <div class="vgrid">
+      <label class="vbig"><input type="checkbox" id="speak"><b>Speak replies</b></label>
+      <select id="voice"><option value="">system default</option></select>
+      <button class="ghost" id="vtest">▶ test voice</button>
+    </div>
+    <div class="presets" style="margin-top:12px" id="presets"></div>
+    <div class="vnote">
+      <b>Mic needs internet.</b> Chrome sends speech to Google to transcribe it, so the
+      🎤 button won't work offline or in the sandboxed preview — typing always does.
+      Speaking replies is fully offline: it's your device's own text-to-speech.
     </div>
   </div>
 
@@ -319,25 +350,97 @@ let reminders = [], spoken = [];
 
 function esc(s){ return (s||'').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
 
-document.getElementById('voice').addEventListener('focus', loadVoices);
+// ── voice ───────────────────────────────────────────────────────────────────
+// Output = the browser's own speechSynthesis, which on Android is Google TTS
+// running on the device. Offline by nature. Nothing is recorded or uploaded.
+const PRESETS = [
+  {id:'calm',   name:'Calm',   rate:0.95, pitch:1.00},
+  {id:'bright', name:'Bright', rate:1.05, pitch:1.20},
+  {id:'deep',   name:'Deep',   rate:0.90, pitch:0.80},
+  {id:'brisk',  name:'Brisk',  rate:1.20, pitch:1.05},
+];
+let preset = {rate:0.98, pitch:1.0};
+
+const presetsBox = $('#presets');
+presetsBox.innerHTML = PRESETS.map(p =>
+  '<button class="preset" data-p="'+p.id+'">'+p.name+'</button>').join('');
+presetsBox.onclick = e => {
+  const b = e.target.closest('.preset'); if (!b) return;
+  const p = PRESETS.find(x => x.id === b.dataset.p);
+  preset = {rate:p.rate, pitch:p.pitch};
+  [...presetsBox.children].forEach(c => c.classList.toggle('sel', c === b));
+  testVoice();
+};
+// start on "Calm"
+[...presetsBox.children][0].classList.add('sel');
+
 function loadVoices(){
   const sel = $('#voice');
-  if (sel.dataset.filled) return;
   const vs = (window.speechSynthesis ? speechSynthesis.getVoices() : []) || [];
-  vs.forEach((v,i) => { const o=document.createElement('option'); o.value=v.name; o.textContent=v.name+' ('+v.lang+')'; sel.appendChild(o); });
-  sel.dataset.filled = '1';
+  if (!vs.length) return;                     // Android fills this late; retried below
+  sel.innerHTML = '<option value="">system default</option>';
+  vs.forEach(v => { const o = document.createElement('option');
+                    o.value = v.name; o.textContent = v.name + ' (' + v.lang + ')';
+                    sel.appendChild(o); });
 }
-if (window.speechSynthesis) speechSynthesis.onvoiceschanged = () => { $('#voice').dataset.filled=''; loadVoices(); };
+loadVoices();
+if (window.speechSynthesis){
+  speechSynthesis.onvoiceschanged = loadVoices;
+  setTimeout(loadVoices, 300); setTimeout(loadVoices, 1200);
+}
+$('#voice').addEventListener('focus', loadVoices);
 
-function speak(text){
-  if (!$('#speak').checked || !window.speechSynthesis) return;
+function voiceOn(){ return $('#speak').checked; }
+function updateVChip(){
+  $('#vstate').textContent = voiceOn() ? 'voice on' : 'voice off';
+  $('#vchip').style.borderColor = voiceOn() ? 'var(--ok)' : 'var(--line)';
+  localStorage.setItem('beast.voice', voiceOn() ? '1' : '0');
+}
+$('#speak').onchange = () => { updateVChip(); if (voiceOn()) testVoice(); };
+// remember the choice, default to on when the browser can actually speak
+$('#speak').checked = localStorage.getItem('beast.voice') !== '0' && !!window.speechSynthesis;
+updateVChip();
+
+function speak(text, force){
+  if (!window.speechSynthesis) return;
+  if (!voiceOn() && !force) return;
   try {
+    speechSynthesis.cancel();
     const u = new SpeechSynthesisUtterance(text);
     const want = $('#voice').value;
     if (want){ const v = speechSynthesis.getVoices().find(v => v.name === want); if (v) u.voice = v; }
-    u.rate = 0.98; speechSynthesis.speak(u);
+    u.rate = preset.rate; u.pitch = preset.pitch;
+    u.onerror = () => {};
+    speechSynthesis.speak(u);
   } catch(e){ /* preview iframes may block audio; not fatal */ }
 }
+function testVoice(){
+  speak('Beast Assist is listening. Reminders, notes and questions, all offline.', true);
+}
+$('#vtest').onclick = testVoice;
+
+// ── mic (needs internet: Chrome transcribes via Google) ─────────────────────
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+$('#mic').onclick = () => {
+  if (!SR){
+    addRow({ok:false, message:'This browser has no speech recognition. Type instead.'});
+    return;
+  }
+  const r = new SR();
+  r.lang = 'en-NG' in {} ? 'en-NG' : (navigator.language || 'en-US');
+  r.interimResults = false; r.maxAlternatives = 1;
+  const btn = $('#mic');
+  btn.classList.add('rec');
+  r.onresult = e => { $('#cmd').value = e.results[0][0].transcript; run(); };
+  r.onerror = e => {
+    const offline = /network/i.test(e.error || '');
+    addRow({ok:false, message: offline
+      ? 'Mic needs internet — Chrome sends audio to Google. Typing works offline.'
+      : 'Mic error: ' + (e.error || 'unknown')});
+  };
+  r.onend = () => btn.classList.remove('rec');
+  try { r.start(); } catch(e){ btn.classList.remove('rec'); }
+};
 
 function addRow(r){
   const div = document.createElement('div');
@@ -345,6 +448,12 @@ function addRow(r){
   const fail = !r.ok;
   div.innerHTML = '<div class="ico '+(fail?'bad':'ok')+'">'+(fail?'!':'✓')+'</div>'+
     '<div class="body"><div>'+esc(r.message)+'</div>'+(r.url?'<div class="when"><a href="'+esc(r.url)+'" target="_blank" rel="noopener">'+esc(r.url)+'</a></div>':'')+'</div>';
+  if (!r._user){
+    const spk = document.createElement('button');
+    spk.className = 'spk'; spk.textContent = '🔊'; spk.title = 'say it again';
+    spk.onclick = () => speak(r.message, true);
+    div.appendChild(spk);
+  }
   const log = $('#log'); if (log.querySelector('.empty')) log.innerHTML='';
   log.prepend(div);
   while (log.children.length > 30) log.lastChild.remove();
