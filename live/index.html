@@ -583,6 +583,7 @@ function runHere(i, j) {
   chat[i].ran = { html: page.html, label: page.label };
   m.runningOpen = true;
   render();
+  saveChat();
   addRowHint('Running ' + page.label + ' inside Beast AI — tap ⤢ for full screen.');
 }
 
@@ -590,7 +591,15 @@ function mountFrames(root) {
   (root || document).querySelectorAll('iframe[data-srcdoc]').forEach(fr => {
     const i = fr.dataset.srcdoc;
     const m = chat[+i];
-    if (m && m.ran) fr.srcdoc = m.ran.html;
+    if (!m) return;
+    if (m.ran && m.ran.html) { fr.srcdoc = m.ran.html; return; }
+    /* Reopened chat: the runner panel is open but the built page was saved after the last
+       write, so rebuild it here instead of showing an empty box until the user asks again. */
+    if (m.runningOpen && (m.files || []).length) {
+      const bundle = m.files.filter(x => (x.content || '').length);
+      const page = bundle.length ? runnerPage(bundle) : null;
+      if (page) { m.ran = { html: page.html, label: page.label }; fr.srcdoc = page.html; }
+    }
   });
 }
 
@@ -1046,8 +1055,9 @@ function render() {
       '<button data-save="' + i + ':' + j + '">save</button>' +
       (runnable(f) && (f.content || '') ? '<button class="run" data-run="' + i + ':' + j + '">▶ run here</button>' : '') +
       '</div>').join('') +
-      (m.ran && m.runningOpen
-        ? '<div class="runbox"><div class="runbar"><b>' + esc(m.ran.label) + '</b>' +
+      (m.runningOpen && (m.ran || (m.files || []).some(f => runnable(f) && (f.content || '')))
+        ? '<div class="runbox"><div class="runbar"><b>' +
+          esc(m.ran ? m.ran.label : (m.files.find(f => runnable(f) && f.content) || {}).path || 'running') + '</b>' +
           '<button data-stage="' + i + '">⤢ full</button>' +
           '<button data-stoprun="' + i + '">✕</button></div>' +
           '<iframe data-srcdoc="' + i + '" sandbox="allow-scripts allow-forms allow-modals allow-popups" ' +
