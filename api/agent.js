@@ -183,56 +183,75 @@ const SYSTEM = [
 ].join('\n');
 
 /* ── the loop ──────────────────────────────────────────────────────────── */
+/* Same three providers the chat route uses. OpenRouter holds the good models, but it is out of
+   credits ("this account never purchased credits" — HTTP 402), so the direct Google and xAI keys
+   are what actually answer. Without this ladder the agent could not call a single tool and every
+   build came back empty. All three speak the OpenAI schema, tools included. */
+const PROVIDERS = {
+  openrouter: {
+    label: 'OpenRouter', url: 'https://openrouter.ai/api/v1/chat/completions',
+    key: () => process.env.OPENROUTER_API_KEY || '',
+    headers: () => ({ 'HTTP-Referer': 'https://beast-assist.vercel.app', 'X-Title': 'Beast AI' }),
+  },
+  google: {
+    label: 'Google', url: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions',
+    key: () => process.env.GOOGLE_API_KEY || process.env.GEMINI_API_KEY || '',
+    headers: () => ({}),
+  },
+  grok: {
+    label: 'xAI', url: 'https://api.x.ai/v1/chat/completions',
+    key: () => process.env.GROK_API_KEY || process.env.XAI_API_KEY || '',
+    headers: () => ({}),
+  },
+};
+
 async function callModel(messages, opts) {
   const o = opts || {};
-  // This account sits at $0 credits, so OpenRouter allows only a small in-flight budget:
-  // prompt + max_tokens must stay under it. When it refuses, ask again smaller instead of
-  // giving up. The final write-up runs without tools, which is what makes it affordable.
-  const plan = o.tools === false
-    ? (o.mt
-        ? [{ mt: o.mt, tools: [], model: o.model }, { mt: Math.max(400, Math.round(o.mt * 0.7)), tools: [], model: o.model },
-           { mt: Math.max(320, Math.round(o.mt * 0.45)), tools: [], model: 'google/gemini-2.5-flash-lite' }]
-        : [{ mt: 1600, tools: [], model: o.model }, { mt: 1100, tools: [], model: o.model },
-           { mt: 800, tools: [], model: 'google/gemini-2.5-flash-lite' }])
+  const wantTools = o.tools !== false;
+  const mt = o.mt || 0;
+  const plan = !wantTools
+    ? [
+        { p: 'openrouter', m: 'google/gemini-2.5-flash-lite', mt: mt || 1600 },
+        { p: 'google', m: 'gemini-3.5-flash-lite', mt: mt || 1600 },
+        { p: 'grok', m: 'grok-4.3', mt: mt || 1600 },
+        { p: 'openrouter', m: 'google/gemini-2.5-flash-lite', mt: 800 },
+      ]
     : [
-        { mt: 900, tools: TOOLS, model: o.model },
-        { mt: 650, tools: TOOLS, model: o.model },
-        { mt: 500, tools: COMPACT_TOOLS, model: o.model || 'google/gemini-2.5-flash-lite' },
-        { mt: 450, tools: COMPACT_TOOLS, model: 'google/gemini-2.5-flash-lite' },
+        { p: 'openrouter', m: 'x-ai/grok-4.3', mt: 900, tools: TOOLS },
+        { p: 'openrouter', m: 'google/gemini-2.5-flash-lite', mt: 650, tools: COMPACT_TOOLS },
+        { p: 'google', m: 'gemini-3.5-flash-lite', mt: 900, tools: TOOLS },
+        { p: 'grok', m: 'grok-4.3', mt: mt || 900, tools: COMPACT_TOOLS },
       ];
 
   let lastError = '';
   for (const step of plan) {
+    const prov = PROVIDERS[step.p];
+    const key = prov.key();
+    if (!key) { lastError = prov.label + ': no key configured'; continue; }
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 70000);
     try {
-      const payload = {
-        model: step.model || MODEL,
-        messages,
-        max_tokens: step.mt,
-        temperature: 0.2,
-      };
+      const payload = { model: step.m, messages, max_tokens: step.mt, temperature: 0.2 };
       if (step.tools && step.tools.length) { payload.tools = step.tools; payload.tool_choice = 'auto'; }
-      const r = await fetch(URL, {
+      const r = await fetch(prov.url, {
         method: 'POST', signal: ctrl.signal,
-        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + KEY(),
-          'HTTP-Referer': 'https://beast-assist.vercel.app', 'X-Title': 'Beast AI' },
+        headers: Object.assign({ 'Content-Type': 'application/json', Authorization: 'Bearer ' + key }, prov.headers()),
         body: JSON.stringify(payload),
       });
       const raw = await r.text();
       if (r.ok) {
         const j = JSON.parse(raw);
         const m = ((j.choices || [])[0] || {}).message;
-        if (m) return { message: m, model: payload.model };
-        lastError = 'no message';
+        if (m && (m.tool_calls || String(m.content || '').trim())) {
+          return { message: m, model: prov.label + ' ' + step.m };
+        }
+        lastError = prov.label + ' ' + step.m + ': empty message';
         continue;
       }
-      lastError = 'HTTP ' + r.status + ' ' + raw.slice(0, 140);
-      if (r.status === 402 || r.status === 429) { await new Promise(d => setTimeout(d, 700)); continue; }
-      return { error: lastError };
+      lastError = prov.label + ' ' + step.m + ': HTTP ' + r.status + ' ' + raw.slice(0, 120);
+      if (r.status === 429) await new Promise(d => setTimeout(d, 600));
     } catch (e) {
-      lastError = String(e.message || e).slice(0, 140);
-      await new Promise(d => setTimeout(d, 500));
+      lastError = prov.label + ' ' + step.m + ': ' + String(e.message || e).slice(0, 120);
     } finally { clearTimeout(timer); }
   }
   return { error: lastError };
