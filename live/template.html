@@ -591,10 +591,12 @@ function resolveOpen(spoken) {
   let key = (spoken || '').trim().replace(/\.$/, '').toLowerCase();
   for (const n of ['my ', 'the ', 'app ', 'open ']) if (key.startsWith(n)) key = key.slice(n.length).trim();
   if (!key) return { error: 'Which app?' };
-  for (const name of Object.keys(WEB)) if (key.includes(name) || name.includes(key)) return { url: WEB[name] };
-  if (/\.[a-z]{2,}(\/|$)/.test(key) || key.startsWith('http')) return { url: key.startsWith('http') ? key : 'https://' + key };
+  // Installed app first: "open whatsapp" must launch WhatsApp, not open a web page.
   const pkg = findPkg(key);
-  return pkg ? { pkg } : { unknown: key };
+  if (pkg) return { pkg };
+  if (/\.[a-z]{2,}(\/|$)/.test(key) || key.startsWith('http')) return { url: key.startsWith('http') ? key : 'https://' + key };
+  for (const name of Object.keys(WEB)) if (key.includes(name) || name.includes(key)) return { url: WEB[name] };
+  return { unknown: key };
 }
 
 /* Returns a reply object when the phone itself can answer without a model. */
