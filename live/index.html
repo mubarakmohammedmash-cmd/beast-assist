@@ -584,12 +584,10 @@ function runText(text) {
     if (t.pkg) {
       const label = it.app.replace(/^(my|the|app)\s+/i, '');
       if (isAndroid()) {
-        const url = intentUrl(t.pkg);
-        try { window.location.href = url; } catch (e) {}
-        return { ok: true, message: 'Asked Android to open ' + label + '. If nothing opened, the ' +
-                                    'browser refused to hand off — Chrome is not allowed to launch ' +
-                                    'installed apps from a web page. The phone build can do it for ' +
-                                    'real; there, "open ' + label + '" launches it.', url: playUrl(t.pkg) };
+        try { window.location.href = intentUrl(t.pkg); } catch (e) {}
+        return { ok: true, message: 'Opening ' + label + '. If it did not come up, tap Open ' + label +
+                                    ' below — Chrome will not start an app without a real tap.',
+                 launch: { pkg: t.pkg, label: label } };
       }
       const p = playUrl(t.pkg);
       window.open(p, '_blank', 'noopener');
@@ -599,10 +597,9 @@ function runText(text) {
     if (t.url) { window.open(t.url, '_blank', 'noopener'); return { ok: true, message: 'Open ' + t.url, url: t.url }; }
     const q = 'https://play.google.com/store/search?q=' + encodeURIComponent(t.search) + '&c=apps';
     return { ok: false,
-             message: 'A web page cannot see which apps you have installed — the browser blocks that, ' +
-                      'so I genuinely cannot tell whether "' + t.search + '" is there. The phone build ' +
-                      'reads your app list and launches it. To do it from this page, add the app under ' +
-                      '"Apps (Android)" below.',
+             message: 'I cannot see your installed apps from a web page; Chrome blocks that. '
+                      + 'So rather than pretend, I will say it: I do not know whether ' + t.search
+                      + ' is on your phone. Add its package under "Apps (Android)" and I will launch it.',
              url: q };
   }
 
@@ -659,6 +656,7 @@ function addRow(r) {
   const fail = !r.ok;
   div.innerHTML = '<div class="ico ' + (fail ? 'bad' : 'ok') + '">' + (fail ? '!' : '✓') + '</div>' +
     '<div class="body"><div>' + esc(r.message) + '</div>' +
+    (r.launch ? '<div class="when"><a href="' + esc(intentUrl(r.launch.pkg)) + '">Open ' + esc(r.launch.label) + ' \u25B8</a></div>' : '') +
     (r.url ? '<div class="when"><a href="' + esc(r.url) + '" target="_blank" rel="noopener">' + esc(r.url) + '</a></div>' : '') +
     '</div>';
   if (!r._user) {
@@ -684,9 +682,8 @@ async function run() {
     if (!BRAIN().url) {
       res = {
         ok: false,
-        message: 'That needs a model, and this page has none connected. Everything rule-based ' +
-                 '(reminders, notes, timers, links) works offline — for real answers, run ' +
-                 'web/webui.py on your device, or paste a model URL under "Brain".',
+        message: 'That one needs a model and none is connected here. Rules (reminders, notes, '
+                 + 'timers, links) still work; paste a model URL under "Brain" for real answers.',
       };
     } else {
       try { res = { ok: true, message: await askBrain(text) }; }
