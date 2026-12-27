@@ -825,7 +825,9 @@ def answer(question):
                 "You are a concise offline assistant. Answer in 1-3 short sentences, "
                 "plain text, no markdown. If you do not know, say so plainly."},
                {"role": "user", "content": question}], max_tokens=200, temperature=0.3)
-    return (True, out.strip()) if out else (False, "The local model isn't running. Start it with start.sh.")
+    return (True, out.strip()) if out else (
+        False, "Beast Assist's model isn't running. Start it with: "
+               "bash offline-runtime/start-all.sh")
 
 
 # ── email: queued because SMTP needs a network ───────────────────────────────

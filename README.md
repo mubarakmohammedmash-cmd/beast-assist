@@ -32,6 +32,10 @@ where every megabyte counts.
 
 ## Install order
 
+**Testing for the first time? Follow [TESTING.md](TESTING.md)** — it goes in
+stages, and stage 1 needs no model and no downloads, so you see it working in
+two minutes.
+
 ```bash
 # 1. Termux, from F-Droid or GitHub releases — NOT the Play Store
 pkg install llama-cpp python curl git
